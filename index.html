@@ -5828,6 +5828,21 @@ cerravolt@gmail.com`;
     return t;
   }
 
+  // Lo que corresponde al técnico en todo el rango, esté o no marcado como pagado.
+  // "paid" = parte que ya quedó pagada (total del período menos lo pendiente).
+  function payFullPeriod(allItems, pct, advList){
+    var full = payTotals(allItems, pct, sumBy(advList, 'amount'));
+    var pend = payTotals(allItems.filter(function(x){ return !x.techPaymentId; }), pct,
+      sumBy(advList.filter(function(a){ return !a.techPaymentId; }), 'amount'));
+    full.paid = full.toPay == null ? null : full.toPay - pend.toPay;
+    full.pending = pend.toPay;
+    full.paidCount = allItems.filter(function(x){ return !!x.techPaymentId; }).length;
+    return full;
+  }
+  function payFullTitle(from, to){
+    return '<h4 style="margin:6px 0 0; font-size:13px; color:var(--ink-soft);">Total del período '+fmtShortDate(from)+' – '+fmtShortDate(to)+' (incluye lo ya pagado)</h4>';
+  }
+
   function renderPagosTab(){
     ensurePayRangeDefaults();
     var techSel = document.getElementById('pay-tech').value;
@@ -5866,7 +5881,8 @@ cerravolt@gmail.com`;
         // Solo se calcula lo que aún no se ha pagado: los servicios y adelantos ya pagados quedan fuera
         var pend = items.filter(function(x){ return !x.techPaymentId; });
         var advPend = advancesFor(t.name, from, to).filter(function(a){ return !a.techPaymentId; });
-        return Object.assign({ name: t.name, pct: pct, paid: paid, total: items.length }, payTotals(pend, pct, sumBy(advPend, 'amount')));
+        var full = payFullPeriod(items, pct, advancesFor(t.name, from, to));
+        return Object.assign({ name: t.name, pct: pct, paid: paid, total: items.length, full: full }, payTotals(pend, pct, sumBy(advPend, 'amount')));
       }).filter(function(r){ return r.total>0 || r.adv>0 || r.paid>0; });
       rows.sort(function(a,b){ return b.billed-a.billed; });
 
@@ -5879,7 +5895,20 @@ cerravolt@gmail.com`;
         g.count += r.count; g.billed += r.billed; g.spent += r.spent; g.base += r.base; g.cash += r.cash;
         g.reimb += r.reimb; g.adv += r.adv; g.commission += r.commission||0; g.toPay += r.toPay||0;
       });
-      box.innerHTML = '<div class="pay-summary">' +
+      var gf = { count:0, billed:0, spent:0, commission:0, reimb:0, cash:0, adv:0, toPay:0, paid:0, pending:0 };
+      rows.forEach(function(r){ Object.keys(gf).forEach(function(k){ gf[k] += r.full[k] || 0; }); });
+      var money = function(n){ return n == null ? '—' : formatNet(n); };
+      var fullRow = function(name, f, pct){
+        return '<td>'+name+'</td><td class="mono"><b>'+money(f.toPay)+'</b></td><td class="mono" style="color:var(--green-ink)">'+money(f.paid)+'</td><td class="mono">'+money(f.pending)+'</td>' +
+          '<td class="mono">'+f.count+'</td><td class="mono">'+formatCLP(f.billed)+'</td><td class="mono">'+formatCLP(f.spent)+'</td>' +
+          '<td class="mono">'+(pct === 0 ? '—' : formatCLP(f.commission||0))+'</td><td class="mono">'+formatCLP(f.reimb)+'</td><td class="mono">'+formatCLP(f.cash)+'</td><td class="mono">'+formatCLP(f.adv)+'</td>';
+      };
+      var fullTable = payFullTitle(from, to) +
+        '<div class="pay-table-wrap"><table class="pay-table"><thead><tr><th>Técnico</th><th>Total del período</th><th>Parte ya pagada</th><th>Pendiente</th><th>Servicios</th><th>Facturado</th><th>Gastos</th><th>Comisión</th><th>+ Reembolso</th><th>− Efectivo</th><th>− Adelantos</th></tr></thead><tbody>' +
+        rows.map(function(r){ return '<tr>'+fullRow(escapeHtml(r.name), r.full, r.pct)+'</tr>'; }).join('') +
+        '</tbody><tfoot><tr>'+fullRow('<b>Total</b>', gf)+'</tr></tfoot></table></div>';
+      box.innerHTML = '<div class="pay-summary">' + fullTable +
+        '<h4 style="margin:14px 0 0; font-size:13px; color:var(--ink-soft);">Pendiente por pagar</h4>' +
         '<div class="pay-stat-grid">' +
           '<div class="pay-stat"><div class="l">Servicios</div><div class="v">'+g.count+'</div></div>' +
           '<div class="pay-stat"><div class="l">Total facturado</div><div class="v">'+formatCLP(g.billed)+'</div></div>' +
@@ -5910,6 +5939,8 @@ cerravolt@gmail.com`;
       document.getElementById('btn-export-payroll').onclick = function(){
         var csvRows = [['Técnico','Servicios','Facturado','Gastos','Base (monto - gastos)','Comisión %','Comisión','Gastos pagados por el técnico','Efectivo recibido','Adelantos','A pagar']];
         rows.forEach(function(r){ csvRows.push([r.name, r.count, r.billed, r.spent, r.base, r.pct||'', r.commission!=null?r.commission:'', r.reimb, r.cash, r.adv, r.toPay!=null?r.toPay:'']); });
+        csvRows.push([], ['TOTAL DEL PERÍODO (INCLUYE LO YA PAGADO)'], ['Técnico','Servicios','Facturado','Gastos','Comisión','Gastos pagados por el técnico','Efectivo recibido','Adelantos','Total del período','Parte ya pagada','Pendiente']);
+        rows.forEach(function(r){ var f = r.full; csvRows.push([r.name, f.count, f.billed, f.spent, f.commission!=null?f.commission:'', f.reimb, f.cash, f.adv, f.toPay!=null?f.toPay:'', f.paid!=null?f.paid:'', f.pending!=null?f.pending:'']); });
         csvRows.push([], ['ADELANTOS DEL RANGO'], ['Fecha','Técnico','Método','Nota','Monto']);
         advancesFor('', from, to).forEach(function(a){ csvRows.push([a.date, a.technician||'', methodLabel(a.method), a.note||'', a.amount]); });
         csvRows.push([], ['PAGOS REGISTRADOS A TÉCNICOS'], ['Pagado el','Técnico','Período desde','Período hasta','Método','Nota','Monto']);
@@ -5932,7 +5963,7 @@ cerravolt@gmail.com`;
         calc: { billed: T.billed, spent: T.spent, base: T.base, pct: pct, commission: T.commission, reimb: T.reimb, cash: T.cash, adv: T.adv, toPay: T.toPay } };
       var payBar = '';
       if(pct){
-        payBar = '<div class="pay-stat-grid"><div class="pay-stat"><div class="l">Ya pagado al técnico</div><div class="v">'+formatCLP(paidSum)+'</div></div>' +
+        payBar = '<div class="pay-stat-grid"><div class="pay-stat"><div class="l">Pagado según registros</div><div class="v">'+formatCLP(paidSum)+'</div></div>' +
           (paidItems.length ? '<div class="pay-stat"><div class="l">Servicios ya pagados</div><div class="v">'+paidItems.length+'</div></div>' : '') + '</div>';
         if(items.length && T.toPay > 0){
           payBar += '<button class="btn btn-primary btn-sm" id="btn-reg-pay" style="margin:6px 0;">✔ Marcar período como pagado ('+formatCLP(T.toPay)+')</button>';
@@ -5947,11 +5978,24 @@ cerravolt@gmail.com`;
           '</div>';
         }
       }
+      var F = payFullPeriod(allItems, pct, advList);
+      var stat = function(l, v, color){ return '<div class="pay-stat"><div class="l">'+l+'</div><div class="v"'+(color?' style="color:'+color+'"':'')+'>'+v+'</div></div>'; };
+      var fullBlock = payFullTitle(from, to) +
+        '<div class="pay-stat-grid">' +
+          stat('Servicios', F.count + (F.paidCount ? ' <span style="font-size:12px; color:var(--green-ink)">('+F.paidCount+' pagado'+(F.paidCount===1?'':'s')+')</span>' : '')) +
+          stat('Facturado', formatCLP(F.billed)) + stat('Gastos', formatCLP(F.spent)) +
+          (pct ? stat('Comisión ('+pct+'%)', formatCLP(F.commission)) : '') +
+          stat('+ Gastos que pagó el técnico', formatCLP(F.reimb)) + stat('− Efectivo ya recibido', formatCLP(F.cash)) + stat('− Adelantos del rango', formatCLP(F.adv)) +
+        '</div>' +
+        (pct ? '<div class="pay-stat-grid">' + stat('Total que corresponde al técnico', formatNet(F.toPay)) +
+          stat('Parte ya pagada (según cálculo)', formatNet(F.paid), 'var(--green-ink)') + stat('Pendiente', formatNet(F.pending)) + '</div>' : '');
       var doneCount = items.filter(function(s){ return s.completed; }).length;
       var paidCount = items.filter(function(s){ return s.paymentStatus==='pagado'; }).length;
 
       box.innerHTML = '<div class="pay-summary">' +
         '<h2 style="margin:0; font-size:18px; font-family:var(--font-display);">'+escapeHtml(techSel)+'</h2>' +
+        fullBlock +
+        '<h4 style="margin:14px 0 0; font-size:13px; color:var(--ink-soft);">Pendiente por pagar</h4>' +
         '<div class="pay-stat-grid">' +
           '<div class="pay-stat"><div class="l">Servicios</div><div class="v">'+items.length+'</div></div>' +
           '<div class="pay-stat"><div class="l">Realizados</div><div class="v">'+doneCount+'</div></div>' +
@@ -5996,6 +6040,8 @@ cerravolt@gmail.com`;
         if(pct) csvRows.push(['','Comisión '+pct+'% de la base','','','','','','',T.commission,'','']);
         csvRows.push(['','Adelantos del rango (descuento)','','','','','','',T.adv,'','']);
         if(pct) csvRows.push(['','A pagar (comisión + gastos del técnico - efectivo - adelantos)','','','','','','',T.toPay,'','']);
+        csvRows.push([], ['TOTAL DEL PERÍODO (INCLUYE LO YA PAGADO)'], ['Servicios','Facturado','Gastos','Comisión','Gastos pagados por el técnico','Efectivo recibido','Adelantos','Total del período','Parte ya pagada','Pendiente']);
+        csvRows.push([F.count, F.billed, F.spent, F.commission!=null?F.commission:'', F.reimb, F.cash, F.adv, F.toPay!=null?F.toPay:'', F.paid!=null?F.paid:'', F.pending!=null?F.pending:'']);
         csvRows.push([], ['ADELANTOS'], ['Fecha','Método','Nota','Monto']);
         advList.forEach(function(a){ csvRows.push([a.date, methodLabel(a.method), a.note||'', a.amount]); });
         csvRows.push([], ['PAGOS REGISTRADOS'], ['Pagado el','Período desde','Período hasta','Método','Nota','Monto']);
