@@ -587,6 +587,17 @@
   #agendaRoot .done-toggle.checked{ background:var(--accent); border-color:var(--accent); color:#fff; }
   #agendaRoot .done-toggle svg{ width:12px; height:12px; display:block; }
   #agendaRoot .service-card.is-done{ opacity:.65; }
+  /* Indefinidos ("fantasma"): visita sin servicio concretado. No suman en cantidad ni en montos */
+  #agendaRoot{ --ghost:#7d8598; --ghost-soft:rgba(125,133,152,.13); }
+  #agendaRoot .service-card.ghost{ border:1px dashed var(--ghost); background:var(--ghost-soft); box-shadow:none; }
+  #agendaRoot .service-card.ghost .service-time .t, #agendaRoot .service-card.ghost .service-client, #agendaRoot .service-card.ghost .service-desc,
+  #agendaRoot .service-card.ghost .service-addr, #agendaRoot .service-card.ghost .amount{ color:var(--ghost); }
+  #agendaRoot .service-card.ghost .amount{ text-decoration:line-through; }
+  #agendaRoot .done-toggle.ghost-mark{ border:1px dashed var(--ghost); background:none; cursor:default; font-size:12px; line-height:1; display:flex; align-items:center; justify-content:center; }
+  #agendaRoot .status-pill.indefinido{ background:transparent; color:var(--ghost); border:1px dashed var(--ghost); }
+  #agendaRoot .chip.ghost{ border:1px dashed var(--ghost); color:var(--ghost); }
+  #agendaRoot .side-summary-row.ghost-row{ cursor:pointer; color:var(--ghost); }
+  #agendaRoot .side-summary-row.ghost-row[hidden]{ display:none; }
   /* Servicios asignados al socio (AbreYa): color propio para distinguirlos */
   #agendaRoot .service-card.assigned{ box-shadow:inset 4px 0 0 #7c4dff; background:rgba(124,77,255,.07); }
   #agendaRoot .status-pill.asignado{ background:rgba(124,77,255,.16); color:#7c4dff; }
@@ -717,6 +728,8 @@
   #agendaRoot .month-chip.pendiente{ background:var(--amber-soft); color:var(--amber-ink); border-left-color:var(--amber); }
   #agendaRoot .month-chip.pagado{ background:var(--green-soft); color:var(--green-ink); border-left-color:var(--green); }
   #agendaRoot .month-chip.is-done{ opacity:.55; text-decoration:line-through; }
+  #agendaRoot .wchip.ghost{ border:1px dashed var(--ghost); border-left-width:3px; background:var(--ghost-soft); color:var(--ghost); }
+  #agendaRoot .month-chip.ghost{ background:var(--ghost-soft); color:var(--ghost); border-left:2px dashed var(--ghost); font-style:italic; }
   #agendaRoot .month-more{ font-size:10px; color:var(--ink-faint); padding-left:3px; }
 
   /* pagos tab */
@@ -854,6 +867,7 @@
     #agendaRoot .month-cell{ min-height:58px; padding:3px; }
     #agendaRoot .month-chip{ display:none; }
     #agendaRoot .month-cell.has-items{ background:var(--accent-soft); }
+    #agendaRoot .month-cell.has-ghost:not(.has-items){ background:var(--ghost-soft); }
     #agendaRoot .pagos-filters{ width:100%; }
   }
 
@@ -1502,6 +1516,7 @@ cerravolt@gmail.com</textarea>
     <div class="side-summary" id="side-summary">
       <div class="side-summary-title">Resumen del mes</div>
       <div class="side-summary-row"><span>Servicios agendados</span><span class="v" id="sum-count">–</span></div>
+      <div class="side-summary-row ghost-row" id="sum-ghost-row" role="button" tabindex="0" title="Ver todos los indefinidos" hidden><span>👻 Indefinidos (todos) ›</span><span class="v" id="sum-ghost">0</span></div>
       <div class="side-summary-row"><span>Por cobrar</span><span class="v amber" id="sum-pending">–</span></div>
       <div class="side-summary-row"><span>Cobrado</span><span class="v green" id="sum-paid">–</span></div>
       <div class="side-summary-row"><span>Gastos y compras</span><span class="v red" id="sum-expenses">–</span></div>
@@ -1560,6 +1575,7 @@ cerravolt@gmail.com</textarea>
           <button data-filter="unpaid">Por cobrar</button>
           <button data-filter="invoiced">Con factura</button>
           <button data-filter="uninvoiced">Sin factura</button>
+          <button data-filter="ghost">👻 Indefinidos</button>
         </div>
       </div>
       <div class="agenda-list" id="agenda-list">
@@ -2215,7 +2231,10 @@ cerravolt@gmail.com</textarea>
       address: document.getElementById('cAddr').value.trim(),
       description: document.getElementById('qService').value.trim() || (firstItem ? firstItem.desc.trim() : ''),
       quoteNumber: document.getElementById('qNum').value.trim(),
-      amount: computeTotal(items, document.getElementById('qIva').checked, currentDiscount())
+      amount: computeTotal(items, document.getElementById('qIva').checked, currentDiscount()),
+      deposit: document.getElementById('qAbonoOn').checked
+        ? { amount: Math.max(0, Number(document.getElementById('qAbonoAmount').value) || 0), note: document.getElementById('qAbonoLabel').value.trim() || 'Visita técnica' }
+        : null
     });
   }
 
@@ -3699,6 +3718,10 @@ cerravolt@gmail.com`;
       technician: data.technician || '', paymentStatus: data.paymentStatus || 'pendiente',
       notes: data.notes || ''
     };
+    if(!existingId && data.deposit && Number(data.deposit.amount) > 0){
+      payload.deposits = [{ id: newExpId(), amount: Number(data.deposit.amount), method: data.deposit.method || 'transferencia',
+        date: isoFromDate(new Date()), byTech: data.deposit.method === 'efectivo' && !!data.deposit.byTech, note: data.deposit.note || '' }];
+    }
     if(existingId){
       await state.db.collection('services').doc(existingId).update(payload);
     } else {
@@ -3720,9 +3743,76 @@ cerravolt@gmail.com`;
     await state.db.collection('services').doc(id).delete();
   }
 
+  async function setGhost(id, ghost){
+    // ghostPayId: si al reactivar ya estaba en un pago al técnico (se le reembolsó algo), se avisa en el detalle
+    var cur = state.services.get(id) || {};
+    var data = ghost ? { ghost: true, completed: false, ghostAt: isoFromDate(new Date()) } : { ghost: false, ghostPayId: cur.techPaymentId || '' };
+    await state.db.collection('services').doc(id).update(data);
+  }
+
+  /* ---------------- abonos ---------------- */
+  var PAY_METHODS = { transferencia:'Transferencia', efectivo:'Efectivo', debito:'Débito', credito:'Crédito', otro:'Otro' };
+  function payMethodOptions(selected){
+    return Object.keys(PAY_METHODS).map(function(k){ return '<option value="'+k+'"'+(k===selected?' selected':'')+'>'+PAY_METHODS[k]+'</option>'; }).join('');
+  }
+  function depositsList(v){ return Array.isArray(v.deposits) ? v.deposits : []; }
+  function depositsTotal(v){ return depositsList(v).reduce(function(a,d){ return a + Math.max(0, Number(d.amount)||0); }, 0); }
+  // Efectivo que tiene el técnico: el registrado como "efectivo recibido" + abonos en efectivo que él recibió
+  function techCash(v){
+    return Math.max(0, Number(v.cashAmount)||0) + depositsList(v).reduce(function(a,d){
+      return a + (d.method === 'efectivo' && d.byTech ? Math.max(0, Number(d.amount)||0) : 0);
+    }, 0);
+  }
+  // Total que debe pagar el cliente (con IVA cuando la factura es por monto neto)
+  function totalDue(v){ var iv = ivaOf(v); return iv ? iv.total : (Number(v.amount)||0); }
+  // Lo ya cobrado: todo si está marcado como pagado; si no, lo abonado (sin pasar del total)
+  function collectedOf(v, total){ return v.paymentStatus === 'pagado' ? total : Math.min(total, depositsTotal(v)); }
+  function payPillHtml(v){
+    if(v.ghost) return '<span class="status-pill indefinido">👻 Indefinido</span>';
+    return '<span class="status-pill '+(v.paymentStatus==='pagado'?'pagado':'pendiente')+'">'+(v.paymentStatus==='pagado'?'Pagado':'Pendiente')+'</span>';
+  }
+  function ghostServices(){
+    var out = [];
+    state.services.forEach(function(v,id){ if(v.ghost) out.push(Object.assign({id:id}, v)); });
+    out.sort(function(a,b){ return (a.date+a.time).localeCompare(b.date+b.time); });
+    return out;
+  }
+  function ghostsOfMonth(prefix){ return ghostServices().filter(function(v){ return ymOf(v.date) === prefix; }); }
+  // Aviso para Finanzas e Informe: qué quedó fuera de las cifras del mes
+  function ghostNoteText(prefix){
+    var list = ghostsOfMonth(prefix);
+    if(!list.length) return '';
+    var amount = list.reduce(function(a,v){ return a + (Number(v.amount)||0); }, 0);
+    var dep = list.reduce(function(a,v){ return a + depositsTotal(v); }, 0);
+    var spent = list.reduce(function(a,v){ return a + expensesTotal(v); }, 0);
+    return '👻 ' + list.length + (list.length===1 ? ' servicio indefinido' : ' servicios indefinidos') + ' por ' + formatCLP(amount) +
+      ' no se ' + (list.length===1 ? 'suma' : 'suman') + '.' + (dep ? ' Tampoco sus abonos (' + formatCLP(dep) + ').' : '') +
+      (spent ? ' Sus gastos (' + formatCLP(spent) + ') sí cuentan como gasto.' : '');
+  }
+  function openGhostList(){
+    var list = ghostServices();
+    openModal(
+      '<div class="modal-head"><h2>👻 Indefinidos</h2><button class="icon-btn" id="m-close">✕</button></div>' +
+      '<div class="modal-body" style="display:flex; flex-direction:column; gap:8px;">' +
+        '<div class="field-hint">Visitas sin servicio concretado. No suman en cantidad de servicios ni en montos. Toca uno para reactivarlo o editarlo.</div>' +
+        (list.length ? list.map(function(s){
+          var dep = depositsTotal(s);
+          return '<button type="button" class="service-card ghost" data-id="'+s.id+'" style="padding:10px 13px;">' +
+            '<div class="service-time" style="width:76px;"><span class="t mono" style="font-size:12.5px;">'+fmtShortDate(s.date)+'</span></div>' +
+            '<div class="service-body"><div class="service-client" style="font-size:13px;">'+escapeHtml(s.clientName||'Sin nombre')+'</div><div class="service-desc" style="font-size:12px;">'+escapeHtml(s.description||'')+'</div></div>' +
+            '<div class="service-right"><span class="amount" style="font-size:13px;">'+formatCLP(s.amount)+'</span>'+(dep?'<span class="card-exp">Abono '+formatCLP(dep)+'</span>':'')+'</div>' +
+          '</button>';
+        }).join('') : '<div class="field-hint">No hay servicios indefinidos.</div>') +
+      '</div>');
+    document.getElementById('m-close').onclick = closeModal;
+    modal.querySelectorAll('[data-id]').forEach(function(el){ el.onclick = function(){ openDetail(el.getAttribute('data-id')); }; });
+  }
+
   /* ---------------- derived data ---------------- */
   // Filtro por estado: all | done (realizados) | paid (cobrados) | unpaid (por cobrar)
   function statusMatches(v, f){
+    if(f==='ghost') return !!v.ghost;
+    if(v.ghost) return !f || f==='all';
     if(f==='done') return !!v.completed;
     if(f==='paid') return v.paymentStatus==='pagado';
     if(f==='unpaid') return v.paymentStatus!=='pagado';
@@ -3811,11 +3901,12 @@ cerravolt@gmail.com`;
     state.technicians.forEach(function(t){ if(t.name) pctByTech[t.name] = Number(t.commissionPct)||0; });
     var income = 0, paid = 0, pending = 0, commission = 0, soldNet = 0, profitPending = 0;
     state.services.forEach(function(v){
-      if(ymOf(v.date) !== prefix) return;
+      if(v.ghost || ymOf(v.date) !== prefix) return;
       var iv = ivaOf(v), total = iv ? iv.total : (Number(v.amount)||0);
       income += total;
       soldNet += serviceNet(v);
-      if(v.paymentStatus === 'pagado') paid += total; else pending += total;
+      var got = collectedOf(v, total);
+      paid += got; pending += total - got;
       var pct = pctByTech[v.technician] || 0;
       var svcCommission = pct ? Math.round(Math.max(0, (Number(v.amount)||0) - expensesTotal(v)) * pct / 100) : 0;
       commission += svcCommission;
@@ -3904,7 +3995,7 @@ cerravolt@gmail.com`;
   function blockConflict(b){
     var bs = toMin(b.time), be = bs + (Number(b.durationMin) || 60), hit = null;
     state.services.forEach(function(v){
-      if(hit || v.date !== b.date || !v.time) return;
+      if(hit || v.ghost || v.date !== b.date || !v.time) return;
       var ss = toMin(v.time);
       if(ss < be && ss + 60 > bs) hit = v;
     });
@@ -4047,7 +4138,7 @@ cerravolt@gmail.com`;
   function daysWithServiceInMonth(y,m){
     var set = new Set();
     var prefix = monthKey(y,m);
-    state.services.forEach(function(v){ if((v.date||'').slice(0,7)===prefix && statusMatches(v, state.filter)) set.add(v.date); });
+    state.services.forEach(function(v){ if((v.date||'').slice(0,7)===prefix && statusMatches(v, state.filter) && (!v.ghost || state.filter==='ghost')) set.add(v.date); });
     return set;
   }
   function servicesForTechnician(name){
@@ -4108,10 +4199,16 @@ cerravolt@gmail.com`;
     );
     if(s.quoteNumber) lines.push('• *Cotización:* ' + s.quoteNumber);
     lines.push('• *Monto:* ' + formatCLP(s.amount));
+    if(depositsTotal(s) > 0 && s.paymentStatus !== 'pagado') lines.push('• *Abonado:* ' + formatCLP(depositsTotal(s)) + ' · *Saldo por cobrar:* ' + formatCLP(Math.max(0, totalDue(s) - depositsTotal(s))));
     if(s.notes) lines.push('• *Notas:* ' + s.notes);
     return lines.join('\n');
   }
   function clientWaMessage(s){
+    if(s.ghost){
+      return 'Hola ' + s.clientName + ', le escribimos de *CerraVolt*.\n\n' +
+        'Queríamos saber si pudo evaluar el servicio: ' + s.description + '.\n\n' +
+        'Quedamos atentos para coordinarlo cuando le acomode. ¡Gracias!';
+    }
     return 'Hola ' + s.clientName + ', le escribimos de *CerraVolt*.\n\n' +
       'Le confirmamos su servicio agendado para el ' + serviceDateLabel(s) + ' a las ' + s.time + ', en ' + s.address + '.\n\n' +
       'Servicio: ' + s.description + '.\n\n' +
@@ -4203,10 +4300,10 @@ cerravolt@gmail.com`;
     var prefix = monthKey(state.calYear, state.calMonth);
     var count=0, pending=0, paid=0, spent=0;
     state.services.forEach(function(v){
-      if((v.date||'').slice(0,7)!==prefix) return;
+      if(v.ghost || (v.date||'').slice(0,7)!==prefix) return;
       count++;
-      if(v.paymentStatus==='pagado') paid += Number(v.amount)||0;
-      else pending += Number(v.amount)||0;
+      var amt = Number(v.amount)||0, got = collectedOf(v, amt);
+      paid += got; pending += amt - got;
       spent += expensesTotal(v);
     });
     var res = monthResult(prefix);
@@ -4230,6 +4327,11 @@ cerravolt@gmail.com`;
     document.getElementById('sum-count').textContent = count;
     document.getElementById('sum-pending').textContent = formatCLP(pending);
     document.getElementById('sum-paid').textContent = formatCLP(paid);
+    var nGhost = ghostServices().length, gRow = document.getElementById('sum-ghost-row');
+    document.getElementById('sum-ghost').textContent = nGhost;
+    gRow.hidden = !nGhost;
+    gRow.onclick = openGhostList;
+    gRow.onkeydown = function(e){ if(e.key==='Enter' || e.key===' '){ e.preventDefault(); openGhostList(); } };
   }
 
   /* ---------------- render: agenda (day / week / month) ---------------- */
@@ -4242,7 +4344,7 @@ cerravolt@gmail.com`;
       el.querySelectorAll('[data-wa]').forEach(function(a){
         a.addEventListener('click', function(e){ e.stopPropagation(); });
       });
-      var toggle = el.querySelector('.done-toggle');
+      var toggle = el.querySelector('button.done-toggle');
       if(toggle){
         toggle.addEventListener('click', function(e){
           e.stopPropagation();
@@ -4253,9 +4355,10 @@ cerravolt@gmail.com`;
   }
 
   function serviceCardHtml(s){
-    var done = !!s.completed;
-    return '<div class="service-card'+(done?' is-done':'')+(s.assignedTo?' assigned':'')+'" data-id="'+s.id+'" tabindex="0" role="button" aria-label="Ver detalle del servicio de '+escapeHtml(s.clientName||'')+'">' +
-      '<button type="button" class="done-toggle'+(done?' checked':'')+'" title="'+(done?'Marcar como pendiente':'Marcar como realizado')+'">'+DONE_ICON+'</button>' +
+    var done = !!s.completed, ghost = !!s.ghost, dep = depositsTotal(s);
+    return '<div class="service-card'+(done?' is-done':'')+(s.assignedTo?' assigned':'')+(ghost?' ghost':'')+'" data-id="'+s.id+'" tabindex="0" role="button" aria-label="Ver detalle del servicio de '+escapeHtml(s.clientName||'')+'">' +
+      (ghost ? '<span class="done-toggle ghost-mark" title="Indefinido">👻</span>'
+             : '<button type="button" class="done-toggle'+(done?' checked':'')+'" title="'+(done?'Marcar como pendiente':'Marcar como realizado')+'">'+DONE_ICON+'</button>') +
       '<div class="service-time"><span class="t mono">'+escapeHtml(s.time||'--:--')+'</span>' +
         (s.technician ? '<span class="tech">'+escapeHtml(s.technician)+'</span>' : '') +
       '</div>' +
@@ -4269,9 +4372,10 @@ cerravolt@gmail.com`;
         (expensesTotal(s)>0 ? '<span class="card-exp">Gastos '+formatCLP(expensesTotal(s))+'</span>' : '') +
         (s.invoiced ? '<span class="card-exp">🧾 Factura '+escapeHtml(s.invoiceNumber||'emitida')+'</span>' : '') +
         (Number(s.cashAmount)>0 ? '<span class="card-exp">💵 Efectivo '+formatCLP(s.cashAmount)+'</span>' : '') +
-        '<span class="status-pill '+(s.paymentStatus==='pagado'?'pagado':'pendiente')+'">'+(s.paymentStatus==='pagado'?'Pagado':'Pendiente')+'</span>' +
+        (dep>0 ? '<span class="card-exp">💳 Abono '+formatCLP(dep)+(!ghost && s.paymentStatus!=='pagado' ? ' · Saldo '+formatCLP(Math.max(0, totalDue(s)-dep)) : '')+'</span>' : '') +
+        payPillHtml(s) +
         (s.assignedTo ? '<span class="status-pill asignado">🔒 Asignado a '+escapeHtml(s.assignedTo)+'</span>' : '') +
-        '<div class="wa-row">'+waTechButton(s,'wa-btn')+waClientButton(s,'wa-btn')+'</div>' +
+        '<div class="wa-row">'+(ghost ? '' : waTechButton(s,'wa-btn'))+waClientButton(s,'wa-btn')+'</div>' +
       '</div>' +
     '</div>';
   }
@@ -4300,8 +4404,10 @@ cerravolt@gmail.com`;
 
     var items = servicesInRange(rangeStart, rangeEnd);
     var pending=0, paid=0;
-    items.forEach(function(s){ if(s.paymentStatus==='pagado') paid += Number(s.amount)||0; else pending += Number(s.amount)||0; });
-    var chips = '<span class="chip"><span class="dot" style="background:var(--accent)"></span>' + items.length + (items.length===1?' cita':' citas') + '</span>';
+    var real = items.filter(function(s){ return !s.ghost; }), nGhost = items.length - real.length;
+    real.forEach(function(s){ var amt = Number(s.amount)||0, got = collectedOf(s, amt); paid += got; pending += amt - got; });
+    var chips = '<span class="chip"><span class="dot" style="background:var(--accent)"></span>' + real.length + (real.length===1?' cita':' citas') + '</span>';
+    if(nGhost) chips += '<span class="chip ghost">👻 ' + nGhost + (nGhost===1?' indefinido':' indefinidos') + '</span>';
     if(pending>0) chips += '<span class="chip amber"><span class="dot"></span>Por cobrar <span class="val">'+formatCLP(pending)+'</span></span>';
     if(paid>0) chips += '<span class="chip green"><span class="dot"></span>Cobrado <span class="val">'+formatCLP(paid)+'</span></span>';
     var nBlocks = 0;
@@ -4350,8 +4456,8 @@ cerravolt@gmail.com`;
         '</button>' +
         '<div class="week-col-body">' +
         ((items.length===0 && wblocks.length===0) ? '<div class="week-col-empty">—</div>' : items.map(function(s){
-          return '<button type="button" class="wchip'+(s.completed?' is-done':'')+(s.assignedTo?' assigned':'')+' '+(s.paymentStatus==='pagado'?'pagado':'pendiente')+'" data-id="'+s.id+'">' +
-            '<span class="wchip-time">'+escapeHtml(s.time||'')+'</span><span class="wchip-name">'+escapeHtml(s.clientName||'')+'</span>' +
+          return '<button type="button" class="wchip'+(s.completed?' is-done':'')+(s.assignedTo?' assigned':'')+' '+(s.ghost?'ghost':(s.paymentStatus==='pagado'?'pagado':'pendiente'))+'" data-id="'+s.id+'">' +
+            '<span class="wchip-time">'+escapeHtml(s.time||'')+'</span><span class="wchip-name">'+(s.ghost?'👻 ':'')+escapeHtml(s.clientName||'')+'</span>' +
           '</button>';
         }).join('') + wblocks.map(function(b){
           return '<button type="button" class="wchip block'+(b._st==='pendiente'?' pending':'')+'" data-block="'+b.id+'"><span class="wchip-time">'+escapeHtml(b.time||'')+'</span><span class="wchip-name">'+(b._st==='pendiente'?'⏳ Solicitud':'🔒 Asignado')+(b.amount>0?' '+formatCLP(b.amount):'')+'</span></button>';
@@ -4391,9 +4497,9 @@ cerravolt@gmail.com`;
       }
       var items = servicesForDate(c.iso);
       var mblocks = blocksForDate(c.iso);
-      var cls = 'month-cell'+(c.iso===todayIso?' today':'')+(c.iso===state.selectedDate?' selected':'')+((items.length||mblocks.length)?' has-items':'');
+      var cls = 'month-cell'+(c.iso===todayIso?' today':'')+(c.iso===state.selectedDate?' selected':'')+((items.some(function(x){ return !x.ghost; })||mblocks.length)?' has-items':'')+(items.some(function(x){ return x.ghost; })?' has-ghost':'');
       var chipList = items.map(function(s){
-        return '<button type="button" class="month-chip'+(s.completed?' is-done':'')+(s.assignedTo?' assigned':'')+' '+(s.paymentStatus==='pagado'?'pagado':'pendiente')+'" data-id="'+s.id+'">'+escapeHtml((s.time?s.time+' ':'')+ (s.clientName||''))+'</button>';
+        return '<button type="button" class="month-chip'+(s.completed?' is-done':'')+(s.assignedTo?' assigned':'')+' '+(s.ghost?'ghost':(s.paymentStatus==='pagado'?'pagado':'pendiente'))+'" data-id="'+s.id+'">'+escapeHtml((s.ghost?'👻 ':'')+(s.time?s.time+' ':'')+ (s.clientName||''))+'</button>';
       }).concat(mblocks.map(function(b){
         return '<button type="button" class="month-chip block'+(b._st==='pendiente'?' pending':'')+'" data-block="'+b.id+'">'+escapeHtml((b.time?b.time+' ':'')+(b._st==='pendiente'?'⏳ Solicitud':'🔒 Asignado')+(b.amount>0?' '+formatCLP(b.amount):''))+'</button>';
       }));
@@ -4474,10 +4580,10 @@ cerravolt@gmail.com`;
     var history = servicesForClient(state.activeClientId);
     var histHtml = history.length ? history.map(function(s){
       var d = dateFromISO(s.date);
-      return '<button class="service-card" data-id="'+s.id+'" style="padding:10px 13px;">' +
+      return '<button class="service-card'+(s.ghost?' ghost':'')+'" data-id="'+s.id+'" style="padding:10px 13px;">' +
         '<div class="service-time" style="width:76px;"><span class="t mono" style="font-size:12.5px;">'+d.getDate()+' '+MONTHS[d.getMonth()].slice(0,3)+'</span><span class="tech">'+escapeHtml(s.time||'')+'</span></div>' +
         '<div class="service-body"><div class="service-desc" style="font-size:13px; color:var(--ink);">'+escapeHtml(s.description||'')+(s.trackingCode?'<span class="track-code">'+escapeHtml(s.trackingCode)+'</span>':'')+'</div></div>' +
-        '<div class="service-right"><span class="amount" style="font-size:13px;">'+formatCLP(s.amount)+'</span><span class="status-pill '+(s.paymentStatus==='pagado'?'pagado':'pendiente')+'">'+(s.paymentStatus==='pagado'?'Pagado':'Pendiente')+'</span></div>' +
+        '<div class="service-right"><span class="amount" style="font-size:13px;">'+formatCLP(s.amount)+'</span>'+payPillHtml(s)+'</div>' +
       '</button>';
     }).join('') : '<div class="field-hint">Sin servicios registrados aún.</div>';
 
@@ -4489,7 +4595,7 @@ cerravolt@gmail.com`;
         '<div class="k">Dirección</div><div class="v">'+(c.address ? '<a href="'+mapsUrl(c.address)+'" target="_blank" rel="noopener">'+escapeHtml(c.address)+' ↗</a>' : '—')+'</div>' +
         '<div class="k">Cliente desde</div><div class="v">'+(c.createdAt ? new Date(c.createdAt).toLocaleDateString('es-CL') : '—')+'</div>' +
       '</div>' +
-      '<div class="client-history"><h3>Historial de servicios ('+history.length+')</h3>'+histHtml+'</div>' +
+      '<div class="client-history"><h3>Historial de servicios ('+history.filter(function(x){ return !x.ghost; }).length+')</h3>'+histHtml+'</div>' +
     '</div>';
 
     document.getElementById('client-new-appt').onclick = function(){
@@ -4538,10 +4644,10 @@ cerravolt@gmail.com`;
     var history = servicesForTechnician(t.name);
     var histHtml = history.length ? history.map(function(s){
       var d = dateFromISO(s.date);
-      return '<button class="service-card" data-id="'+s.id+'" style="padding:10px 13px;">' +
+      return '<button class="service-card'+(s.ghost?' ghost':'')+'" data-id="'+s.id+'" style="padding:10px 13px;">' +
         '<div class="service-time" style="width:76px;"><span class="t mono" style="font-size:12.5px;">'+d.getDate()+' '+MONTHS[d.getMonth()].slice(0,3)+'</span><span class="tech">'+escapeHtml(s.time||'')+'</span></div>' +
         '<div class="service-body"><div class="service-client" style="font-size:13px;">'+escapeHtml(s.clientName||'')+(s.trackingCode?'<span class="track-code">'+escapeHtml(s.trackingCode)+'</span>':'')+'</div><div class="service-desc" style="font-size:12px;">'+escapeHtml(s.description||'')+'</div></div>' +
-        '<div class="service-right"><span class="amount" style="font-size:13px;">'+formatCLP(s.amount)+'</span><span class="status-pill '+(s.paymentStatus==='pagado'?'pagado':'pendiente')+'">'+(s.paymentStatus==='pagado'?'Pagado':'Pendiente')+'</span></div>' +
+        '<div class="service-right"><span class="amount" style="font-size:13px;">'+formatCLP(s.amount)+'</span>'+payPillHtml(s)+'</div>' +
       '</button>';
     }).join('') : '<div class="field-hint">Sin servicios asignados aún.</div>';
 
@@ -4558,7 +4664,7 @@ cerravolt@gmail.com`;
         '<div class="k">Técnico desde</div><div class="v">'+(t.createdAt ? new Date(t.createdAt).toLocaleDateString('es-CL') : '—')+'</div>' +
       '</div>' +
       '<div id="tech-del-slot"></div>' +
-      '<div class="client-history"><h3>Servicios asignados ('+history.length+')</h3>'+histHtml+'</div>' +
+      '<div class="client-history"><h3>Servicios asignados ('+history.filter(function(x){ return !x.ghost; }).length+')</h3>'+histHtml+'</div>' +
       '<div class="button-row">' +
         '<button class="btn btn-soft btn-sm" id="tech-pagos">Ver pagos de este técnico</button>' +
         '<button class="btn btn-danger btn-sm" id="tech-delete">Eliminar técnico</button>' +
@@ -4740,20 +4846,22 @@ cerravolt@gmail.com`;
     /* ---- A) Servicios del mes (por fecha del servicio) ---- */
     var items = [];
     state.services.forEach(function(v,id){
-      if((v.date||'').slice(0,7)===prefix && statusMatches(v,f)) items.push(Object.assign({id:id}, v));
+      if(!v.ghost && (v.date||'').slice(0,7)===prefix && statusMatches(v,f)) items.push(Object.assign({id:id}, v));
     });
     items.sort(function(a,b){ return (a.date+a.time).localeCompare(b.date+b.time); });
     var billed=0, spent=0, paid=0, pending=0, uninvoicedAmt=0, soldNet=0;
     items.forEach(function(s){
       var a = Number(s.amount)||0;
       billed += a; spent += expensesTotal(s);
-      if(s.paymentStatus==='pagado') paid += a; else pending += a;
+      var got = collectedOf(s, a); paid += got; pending += a - got;
       if(!s.invoiced) uninvoicedAmt += a;
       soldNet += serviceNet(s);
     });
     var net = billed - spent;
 
     html += '<div class="pay-summary"><h3 style="margin:0; font-size:16px; font-family:var(--font-display);">Servicios de '+monthLabel(prefix)+' <span class="fin-note">(por fecha del servicio)</span></h3>';
+    var gNote = ghostNoteText(prefix);
+    if(gNote) html += '<div class="fin-note">'+gNote+'</div>';
     if(items.length===0){
       html += '<div class="empty-state"><div class="glyph">🧾</div><div class="msg">No hay servicios para este mes y filtro.</div></div></div>';
     } else {
@@ -4776,6 +4884,7 @@ cerravolt@gmail.com`;
           '<td>'+escapeHtml(s.clientName||'')+(s.trackingCode?' <span class="mono" style="color:var(--ink-faint)">'+escapeHtml(s.trackingCode)+'</span>':'')+
             '<div class="fin-exp">'+escapeHtml(s.description||'')+'</div>' +
             (exps.length ? '<div class="fin-exp">Gastos: '+exps.map(function(e){ return escapeHtml(e.desc)+' '+formatCLP(expParts(e).gross); }).join(' · ')+'</div>' : '') +
+            (depositsTotal(s)>0 ? '<div class="fin-exp">Abonos: '+depositsList(s).map(function(x){ return formatCLP(x.amount)+' '+(PAY_METHODS[x.method]||x.method||''); }).map(escapeHtml).join(' · ')+'</div>' : '') +
           '</td>' +
           '<td class="mono">'+(s.invoiced ? escapeHtml(s.invoiceNumber||'Sí') : '—')+'</td>' +
           '<td class="mono">'+formatCLP(s.amount)+'</td><td class="mono">'+formatCLP(expensesTotal(s))+'</td>' +
@@ -4837,15 +4946,16 @@ cerravolt@gmail.com`;
 
     var csvServ = document.getElementById('btn-export-fin');
     if(csvServ) csvServ.onclick = function(){
-      var rows = [['N° de seguimiento','Fecha','Cliente','Descripción','Monto','Gastos pagados','Queda','Estado de cobro','Realizado','Factura emitida','N° de factura','Detalle de gastos']];
+      var rows = [['N° de seguimiento','Fecha','Cliente','Descripción','Monto','Gastos pagados','Queda','Estado de cobro','Realizado','Factura emitida','N° de factura','Detalle de gastos','Abonado','Detalle de abonos']];
       items.forEach(function(s){
         var exps = Array.isArray(s.expenses) ? s.expenses : [];
         rows.push([s.trackingCode||'', s.date, s.clientName||'', s.description||'', Number(s.amount)||0, expensesTotal(s),
           (Number(s.amount)||0) - expensesTotal(s), s.paymentStatus==='pagado'?'Pagado':'Pendiente', s.completed?'Sí':'No',
           s.invoiced?'Sí':'No', s.invoiceNumber||'',
-          exps.map(function(e){ return e.desc+': '+expParts(e).gross; }).join(' | ')]);
+          exps.map(function(e){ return e.desc+': '+expParts(e).gross; }).join(' | '), depositsTotal(s),
+          depositsList(s).map(function(x){ return (x.date||'')+' '+(PAY_METHODS[x.method]||x.method||'')+': '+x.amount; }).join(' | ')]);
       });
-      rows.push(['','','','Total', billed, spent, net, '', '', '', '', '']);
+      rows.push(['','','','Total', billed, spent, net, '', '', '', '', '', items.reduce(function(a,s){ return a + depositsTotal(s); }, 0), '']);
       saveCsv('servicios-cerravolt-'+prefix+'.csv', rowsToCsv(rows), csvServ, document.getElementById('fin-hint'));
     };
     document.getElementById('btn-export-iva').onclick = function(){
@@ -5324,7 +5434,7 @@ cerravolt@gmail.com`;
   }
   function monthStats(prefix){
     var r = monthResult(prefix), count = 0;
-    state.services.forEach(function(v){ if(ymOf(v.date) === prefix) count++; });
+    state.services.forEach(function(v){ if(!v.ghost && ymOf(v.date) === prefix) count++; });
     return { count: count, income: r.income, soldNet: r.soldNet, spent: r.svcSpent + r.genSpent,
              commission: r.commission, profit: r.profit, avg: count ? Math.round(r.income / count) : 0 };
   }
@@ -5448,7 +5558,7 @@ cerravolt@gmail.com`;
 
     /* --- servicios del mes --- */
     var svcs = [];
-    state.services.forEach(function(v, id){ if(ymOf(v.date) === prefix) svcs.push(Object.assign({ id: id }, v)); });
+    state.services.forEach(function(v, id){ if(!v.ghost && ymOf(v.date) === prefix) svcs.push(Object.assign({ id: id }, v)); });
     svcs.sort(function(a, b){ return (a.date + (a.time||'')).localeCompare(b.date + (b.time||'')); });
     var tot = { amount:0, spent:0, comm:0, left:0 };
     var svcRows = svcs.map(function(v){
@@ -5464,7 +5574,7 @@ cerravolt@gmail.com`;
         '<td>' + escapeHtml(v.technician || '—') + '</td>' +
         '<td class="n">' + formatCLP(amount) + '</td><td class="n">' + formatCLP(spent) + '</td><td class="n">' + formatCLP(comm) + '</td>' +
         '<td class="n"><b>' + formatNet(left) + '</b></td>' +
-        '<td>' + (v.paymentStatus === 'pagado' ? 'Cobrado' : 'Por cobrar') + (v.completed ? '' : '<div class="rep-sub">no realizado</div>') + '</td></tr>';
+        '<td>' + (v.paymentStatus === 'pagado' ? 'Cobrado' : 'Por cobrar' + (depositsTotal(v) > 0 ? '<div class="rep-sub">abonó ' + formatCLP(depositsTotal(v)) + '</div>' : '')) + (v.completed ? '' : '<div class="rep-sub">no realizado</div>') + '</td></tr>';
     }).join('');
 
     /* --- compras y gastos generales --- */
@@ -5574,6 +5684,7 @@ cerravolt@gmail.com`;
       (svcs.length ? '<table class="rep-t"><thead><tr><th>Fecha</th><th>Cliente / servicio</th><th>Técnico</th><th class="n">Monto</th><th class="n">Gastos</th><th class="n">Comisión</th><th class="n">Queda</th><th>Cobro</th></tr></thead><tbody>' + svcRows +
         '</tbody><tfoot><tr><td></td><td>Total</td><td></td><td class="n">' + formatCLP(tot.amount) + '</td><td class="n">' + formatCLP(tot.spent) + '</td><td class="n">' + formatCLP(tot.comm) + '</td><td class="n">' + formatNet(tot.left) + '</td><td></td></tr></tfoot></table>'
         : '<div class="rep-sub">No hay servicios registrados este mes.</div>') +
+      (ghostNoteText(prefix) ? '<div class="rep-sub" style="margin-top:2mm;">' + ghostNoteText(prefix) + '</div>' : '') +
 
       '<h2 class="rep-h">Compras y gastos generales <small>fuera de los servicios</small></h2>' +
       (gen.length ? '<table class="rep-t"><thead><tr><th>Fecha</th><th>Descripción</th><th>Categoría</th><th class="n">Neto</th><th class="n">IVA</th><th class="n">Total pagado</th></tr></thead><tbody>' +
@@ -5720,7 +5831,7 @@ cerravolt@gmail.com`;
           c.phone || '',
           c.address || '',
           c.createdAt ? new Date(c.createdAt).toLocaleDateString('es-CL') : '',
-          String(servicesForClient(c.id).length)
+          String(servicesForClient(c.id).filter(function(x){ return !x.ghost; }).length)
         ]);
       });
     saveCsv('clientes-cerravolt-' + isoFromDate(new Date()) + '.csv', rowsToCsv(rows), btn, hint);
@@ -5796,6 +5907,8 @@ cerravolt@gmail.com`;
       if(v.date < fromIso || v.date > toIso) return;
       if(onlyDone && !v.completed) return;
       if(onlyPaid && v.paymentStatus!=='pagado') return;
+      // Un indefinido solo aparece si hay plata con el técnico (gasto que pagó o efectivo que recibió)
+      if(v.ghost && !(expensesPaidByTech(v) > 0 || techCash(v) > 0)) return;
       out.push(Object.assign({id:id}, v));
     });
     out.sort(function(a,b){ return (a.date+a.time).localeCompare(b.date+b.time); });
@@ -5815,12 +5928,12 @@ cerravolt@gmail.com`;
   // Por servicio: base = monto - gastos pagados (nunca negativa).
   // A pagar al técnico = comisión + gastos que pagó él - efectivo ya recibido - adelantos del rango.
   function payTotals(items, pct, advSum){
-    var t = { count: items.length, billed: 0, spent: 0, base: 0, cash: 0, reimb: 0, adv: advSum || 0 };
+    var t = { count: 0, billed: 0, spent: 0, base: 0, cash: 0, reimb: 0, adv: advSum || 0 };
     items.forEach(function(s){
       var amount = Number(s.amount)||0, spent = expensesTotal(s);
-      t.billed += amount; t.spent += spent;
-      t.base += Math.max(0, amount - spent);
-      t.cash += Math.max(0, Number(s.cashAmount)||0);
+      t.spent += spent;
+      if(!s.ghost){ t.count++; t.billed += amount; t.base += Math.max(0, amount - spent); }   // indefinido: sin comisión
+      t.cash += techCash(s);
       t.reimb += expensesPaidByTech(s);
     });
     t.commission = pct ? Math.round(t.base * pct / 100) : null;
@@ -5836,7 +5949,7 @@ cerravolt@gmail.com`;
       sumBy(advList.filter(function(a){ return !a.techPaymentId; }), 'amount'));
     full.paid = full.toPay == null ? null : full.toPay - pend.toPay;
     full.pending = pend.toPay;
-    full.paidCount = allItems.filter(function(x){ return !!x.techPaymentId; }).length;
+    full.paidCount = allItems.filter(function(x){ return !x.ghost && !!x.techPaymentId; }).length;
     return full;
   }
   function payFullTitle(from, to){
@@ -5882,7 +5995,7 @@ cerravolt@gmail.com`;
         var pend = items.filter(function(x){ return !x.techPaymentId; });
         var advPend = advancesFor(t.name, from, to).filter(function(a){ return !a.techPaymentId; });
         var full = payFullPeriod(items, pct, advancesFor(t.name, from, to));
-        return Object.assign({ name: t.name, pct: pct, paid: paid, total: items.length, full: full }, payTotals(pend, pct, sumBy(advPend, 'amount')));
+        return Object.assign({ name: t.name, pct: pct, paid: paid, total: items.length, pendN: pend.length, full: full }, payTotals(pend, pct, sumBy(advPend, 'amount')));
       }).filter(function(r){ return r.total>0 || r.adv>0 || r.paid>0; });
       rows.sort(function(a,b){ return b.billed-a.billed; });
 
@@ -5924,7 +6037,7 @@ cerravolt@gmail.com`;
         rows.map(function(r){
           return '<tr><td>'+escapeHtml(r.name)+'</td><td class="mono">'+r.count+'</td><td class="mono">'+formatCLP(r.billed)+'</td><td class="mono">'+formatCLP(r.spent)+'</td><td class="mono">'+formatCLP(r.base)+'</td>' +
             '<td class="mono">'+(r.pct ? r.pct+'% = '+formatCLP(r.commission) : '—')+'</td><td class="mono">'+formatCLP(r.reimb)+'</td><td class="mono">'+formatCLP(r.cash)+'</td><td class="mono">'+formatCLP(r.adv)+'</td>' +
-            '<td class="mono"><b>'+(r.total>0 && r.count===0 && !r.adv ? '<span style="color:var(--green-ink)">✓ Pagado</span>' : (r.toPay!=null ? formatNet(r.toPay) : '—'))+'</b></td>' +
+            '<td class="mono"><b>'+(r.total>0 && r.pendN===0 && !r.adv ? '<span style="color:var(--green-ink)">✓ Pagado</span>' : (r.toPay!=null ? formatNet(r.toPay) : '—'))+'</b></td>' +
             '<td class="mono">'+(r.paid ? formatCLP(r.paid) : '—')+'</td></tr>';
         }).join('') +
         '</tbody></table></div>' +
@@ -5997,7 +6110,7 @@ cerravolt@gmail.com`;
         fullBlock +
         '<h4 style="margin:14px 0 0; font-size:13px; color:var(--ink-soft);">Pendiente por pagar</h4>' +
         '<div class="pay-stat-grid">' +
-          '<div class="pay-stat"><div class="l">Servicios</div><div class="v">'+items.length+'</div></div>' +
+          '<div class="pay-stat"><div class="l">Servicios</div><div class="v">'+T.count+'</div></div>' +
           '<div class="pay-stat"><div class="l">Realizados</div><div class="v">'+doneCount+'</div></div>' +
           '<div class="pay-stat"><div class="l">Cobrados</div><div class="v">'+paidCount+'</div></div>' +
           '<div class="pay-stat"><div class="l">Facturado</div><div class="v">'+formatCLP(T.billed)+'</div></div>' +
@@ -6017,8 +6130,8 @@ cerravolt@gmail.com`;
           allItems.map(function(s){
             var d = dateFromISO(s.date), pp = payTotals([s], 0);
             return '<tr class="fin-row" data-id="'+s.id+'"><td>'+d.getDate()+' '+MONTHS[d.getMonth()].slice(0,3)+'</td><td>'+escapeHtml(s.clientName||'')+'</td>' +
-              '<td class="mono">'+formatCLP(s.amount)+'</td><td class="mono">'+formatCLP(pp.spent)+'</td><td class="mono">'+formatCLP(pp.reimb)+'</td><td class="mono">'+formatCLP(pp.base)+'</td><td class="mono">'+formatCLP(pp.cash)+'</td>' +
-              '<td>'+(s.paymentStatus==='pagado'?'Pagado':'Pendiente')+(s.techPaymentId ? '<div class="field-hint" style="color:var(--green-ink); margin:0;">✓ Técnico pagado</div>' : '')+'</td></tr>';
+              '<td class="mono">'+(s.ghost ? '—' : formatCLP(s.amount))+'</td><td class="mono">'+formatCLP(pp.spent)+'</td><td class="mono">'+formatCLP(pp.reimb)+'</td><td class="mono">'+formatCLP(pp.base)+'</td><td class="mono">'+formatCLP(pp.cash)+'</td>' +
+              '<td>'+(s.ghost?'👻 Indefinido':(s.paymentStatus==='pagado'?'Pagado':'Pendiente'))+(s.techPaymentId ? '<div class="field-hint" style="color:var(--green-ink); margin:0;">✓ Técnico pagado</div>' : '')+'</td></tr>';
           }).join('') + '</tbody></table></div>'
           : '<div class="empty-state" style="padding:24px;"><div class="msg">No hay servicios de este técnico en el rango seleccionado.</div></div>') +
         '<h4 style="margin:10px 0 0; font-size:13px; color:var(--ink-soft);">Adelantos del rango</h4>' +
@@ -6033,7 +6146,7 @@ cerravolt@gmail.com`;
         var csvRows = [['N° de seguimiento','Fecha','Hora','Cliente','Monto','Gastos','Gastos pagados por el técnico','Base (monto - gastos)','Efectivo recibido','Estado de cobro','Realizado','Pago al técnico']];
         allItems.forEach(function(s){
           var pp = payTotals([s], 0);
-          csvRows.push([s.trackingCode||'', s.date, s.time||'', s.clientName||'', s.amount||0, pp.spent, pp.reimb, pp.base, pp.cash, s.paymentStatus==='pagado'?'Pagado':'Pendiente', s.completed?'Sí':'No', s.techPaymentId?'Pagado':'Pendiente']);
+          csvRows.push([s.trackingCode||'', s.date, s.time||'', s.clientName||'', s.ghost?0:(s.amount||0), pp.spent, pp.reimb, pp.base, pp.cash, s.ghost?'Indefinido':(s.paymentStatus==='pagado'?'Pagado':'Pendiente'), s.completed?'Sí':'No', s.techPaymentId?'Pagado':'Pendiente']);
         });
         csvRows.push([]);
         csvRows.push(['','Totales (solo servicios pendientes de pago)','','',T.billed,T.spent,T.reimb,T.base,T.cash,'','']);
@@ -6120,10 +6233,17 @@ cerravolt@gmail.com`;
           '<div class="field"><label>Técnico asignado</label><div class="combo"><input type="text" id="f-tech" autocomplete="off" value="'+escapeHtml(data.technician)+'" placeholder="Seleccionar o escribir…">' +
             '<div class="combo-panel" id="tech-panel" hidden></div></div></div>' +
         '</div>' +
-        '<div class="field"><label>Estado de cobro</label><select id="f-status">' +
+        (data.ghost ? '<div class="field-hint">👻 Este servicio está indefinido. Para cobrarlo, primero reactívalo desde el detalle.</div>' : '') +
+        '<div class="field"'+(data.ghost?' hidden':'')+'><label>Estado de cobro</label><select id="f-status">' +
           '<option value="pendiente"'+(data.paymentStatus!=='pagado'?' selected':'')+'>Pendiente</option>' +
           '<option value="pagado"'+(data.paymentStatus==='pagado'?' selected':'')+'>Pagado</option>' +
         '</select></div>' +
+        (isEdit ? '' :
+          '<div class="field-row">' +
+            '<div class="field"><label>Abono (opcional)</label><input type="number" id="f-dep" min="0" step="1" value="'+escapeHtml((data.deposit && data.deposit.amount) || '')+'" placeholder="0"></div>' +
+            '<div class="field"><label>Cómo abonó</label><select id="f-dep-method">'+payMethodOptions('transferencia')+'</select></div>' +
+          '</div>' +
+          '<label class="inv-check" id="f-dep-tech-row" hidden><input type="checkbox" id="f-dep-tech"> El efectivo lo recibió el técnico (se descuenta de su comisión)</label>') +
         '<div class="field"><label>Notas (opcional)</label><textarea id="f-notes" placeholder="Notas internas">'+escapeHtml(data.notes)+'</textarea></div>' +
         '<div class="form-error" id="f-error">Completa fecha, hora, cliente, teléfono, dirección, descripción y monto.</div>' +
         '<div class="modal-actions">' +
@@ -6136,6 +6256,8 @@ cerravolt@gmail.com`;
     document.getElementById('m-close').onclick = closeModal;
     document.getElementById('m-cancel').onclick = closeModal;
     setupTechCombo();
+    var depMethod = document.getElementById('f-dep-method');
+    if(depMethod) depMethod.onchange = function(){ document.getElementById('f-dep-tech-row').hidden = depMethod.value !== 'efectivo'; };
     document.getElementById('f-address-maps').onclick = function(){
       var q = document.getElementById('f-address').value.trim();
       if(!q) return;
@@ -6166,6 +6288,11 @@ cerravolt@gmail.com`;
         paymentStatus: document.getElementById('f-status').value,
         notes: document.getElementById('f-notes').value.trim()
       };
+      var depEl = document.getElementById('f-dep');
+      if(depEl && Number(depEl.value) > 0){
+        payload.deposit = { amount: Number(depEl.value), method: depMethod.value, byTech: document.getElementById('f-dep-tech').checked,
+          note: (data.deposit && data.deposit.note) || '' };
+      }
       var required = ['date','time','clientName','phone','address','description','amount'];
       var missing = required.some(function(k){ return !payload[k] && payload[k]!==0; });
       if(missing){ document.getElementById('f-error').classList.add('show'); return; }
@@ -6187,6 +6314,114 @@ cerravolt@gmail.com`;
   }
   document.getElementById('btn-new').onclick = function(){ openAppointmentForm(null); };
 
+  /* ---------------- abonos del cliente (por servicio) ---------------- */
+  // Cada abono: monto, forma de pago, fecha y nota. Cuentan como cobrado; el efectivo que
+  // recibió el técnico además se descuenta de su comisión en la pestaña Pagos.
+  function setupDeposits(id, s){
+    var box = document.getElementById('m-deposits');
+    var rows = depositsList(s).map(function(d){
+      return { id: d.id || newExpId(), amount: Number(d.amount)||0, method: PAY_METHODS[d.method] ? d.method : 'otro', date: d.date || '', byTech: !!d.byTech, note: d.note || '' };
+    });
+    var timer = null, dirty = false;
+
+    function total(){ return rows.reduce(function(a,c){ return a + Math.max(0, Number(c.amount)||0); }, 0); }
+    function payload(){
+      return rows.filter(function(c){ return (Number(c.amount)||0) > 0 || c.note.trim(); })
+        .map(function(c){ return { id: c.id, amount: Math.max(0, Number(c.amount)||0), method: c.method, date: c.date,
+          byTech: c.method === 'efectivo' && c.byTech, note: c.note.trim() }; });
+    }
+    async function save(){
+      clearTimeout(timer); timer = null;
+      if(!dirty) return;
+      dirty = false;
+      if(!state.db || !state.services.has(id)) return;
+      try{
+        await state.db.collection('services').doc(id).update({ deposits: payload() });
+      }catch(err){
+        console.error(err);
+        dirty = true;
+        alert('No se pudo guardar el abono. Revisa tu conexión e intenta de nuevo.');
+      }
+    }
+    function scheduleSave(){ dirty = true; clearTimeout(timer); timer = setTimeout(save, 400); }
+    modalCloseHooks.push(save);
+
+    function refreshTotals(){
+      var cur = state.services.get(id) || s;
+      var due = totalDue(cur), t = total(), paid = cur.paymentStatus === 'pagado';
+      document.getElementById('dep-total').textContent = formatCLP(t);
+      var cashBox = document.getElementById('m-payment');
+      if(cashBox && cashBox.onDepositsChange) cashBox.onDepositsChange(t);
+      var r = document.getElementById('dep-rest');
+      if(r){
+        var rest = paid ? 0 : due - t;
+        r.textContent = formatNet(rest);
+        r.className = 'mono ' + (rest < 0 ? 'neg' : 'pos');
+      }
+      var warn = document.getElementById('dep-warn');
+      var msg = cur.ghost ? '' : (t > due ? 'Los abonos superan el total del trabajo.' : (!paid && due > 0 && t === due ? 'Los abonos cubren el total: márcalo como pagado.' : ''));
+      warn.textContent = msg;
+      warn.hidden = !msg;
+    }
+    function rowHtml(c, i){
+      return '<div class="exp-item" data-i="'+i+'">' +
+        '<div class="exp-item-top"><span>Abono '+(i+1)+'</span><button type="button" class="exp-x" title="Quitar">✕ quitar</button></div>' +
+        '<div class="exp-cols" style="grid-template-columns:1fr 1fr;">' +
+          '<label>Monto (CLP)<input type="number" class="d-amt" min="0" step="1" value="'+(c.amount||'')+'" placeholder="0"></label>' +
+          '<label>Cómo abonó<select class="inv-num d-method">'+payMethodOptions(c.method)+'</select></label>' +
+          '<label>Fecha<input type="date" class="d-date" value="'+escapeHtml(c.date)+'"></label>' +
+          '<label>Nota (opcional)<input type="text" class="d-note" placeholder="Ej: reserva de materiales" value="'+escapeHtml(c.note)+'"></label>' +
+        '</div>' +
+        '<label class="inv-check d-tech-row"'+(c.method==='efectivo'?'':' hidden')+'><input type="checkbox" class="d-tech"'+(c.byTech?' checked':'')+'> Lo recibió el técnico (se descuenta de su comisión)</label>' +
+      '</div>';
+    }
+    function paint(focusLast){
+      box.innerHTML = '<div class="inv-box">' +
+        '<div class="inv-head">Abonos del cliente</div>' +
+        (rows.length ? rows.map(rowHtml).join('') : '<div class="exp-empty">Sin abonos registrados.</div>') +
+        '<button type="button" class="exp-addbtn" id="dep-add">+ Agregar abono</button>' +
+        '<div class="exp-net"><span>Abonado (suma)</span><span class="mono" id="dep-total"></span></div>' +
+        ((state.services.get(id) || s).ghost ? '' : '<div class="exp-net"><span>Saldo por cobrar</span><span id="dep-rest"></span></div>') +
+        '<div class="exp-empty" id="dep-warn" style="color:var(--danger);" hidden></div>' +
+      '</div>';
+      box.querySelectorAll('.exp-item').forEach(function(row){
+        var i = Number(row.getAttribute('data-i'));
+        var amt = row.querySelector('.d-amt'), method = row.querySelector('.d-method'), date = row.querySelector('.d-date'),
+            note = row.querySelector('.d-note'), tech = row.querySelector('.d-tech');
+        function onInput(){
+          rows[i].amount = Number(amt.value) || 0;
+          rows[i].method = method.value;
+          rows[i].date = date.value;
+          rows[i].note = note.value;
+          rows[i].byTech = tech.checked;
+          row.querySelector('.d-tech-row').hidden = method.value !== 'efectivo';
+          refreshTotals();
+          scheduleSave();
+        }
+        [amt, method, date, note, tech].forEach(function(el){
+          el.addEventListener('input', onInput);
+          el.addEventListener('change', function(){ onInput(); save(); });
+        });
+        row.querySelector('.exp-x').onclick = function(){
+          rows.splice(i, 1);
+          dirty = true;
+          paint();
+          save();
+        };
+      });
+      document.getElementById('dep-add').onclick = function(){
+        rows.push({ id: newExpId(), amount: 0, method: 'transferencia', date: isoFromDate(new Date()), byTech: false, note: '' });
+        paint(true);
+      };
+      refreshTotals();
+      if(focusLast){
+        var inputs = box.querySelectorAll('.d-amt');
+        if(inputs.length) inputs[inputs.length-1].focus();
+      }
+    }
+    paint();
+  }
+
   /* ---------------- cash received by the technician (per service) ---------------- */
   // Montos en pesos de efectivo que recibió el técnico (puede haber varios). Se suman, se restan
   // del total del trabajo y se descuentan de la comisión del técnico en la pestaña Pagos.
@@ -6197,6 +6432,8 @@ cerravolt@gmail.com`;
       ? s.cashPayments.map(function(c){ return { id: c.id || newExpId(), amount: Number(c.amount)||0, note: c.note || '' }; })
       : (Number(s.cashAmount) > 0 ? [{ id: newExpId(), amount: Number(s.cashAmount), note: '' }] : []);
     var timer = null, dirty = false;
+    var depSum = depositsTotal(s);   // abonos del cliente: se restan del resto por cobrar
+    box.onDepositsChange = function(t){ depSum = t; refreshTotals(); };
 
     function total(){ return rows.reduce(function(a,c){ return a + Math.max(0, Number(c.amount)||0); }, 0); }
     function payload(){
@@ -6220,7 +6457,9 @@ cerravolt@gmail.com`;
     modalCloseHooks.push(save);
 
     function refreshTotals(){
-      var t = total(), rest = amount - t;
+      if(!document.getElementById('cash-total')) return;
+      var t = total(), rest = amount - depSum - t;
+      document.getElementById('cash-rest-label').textContent = depSum > 0 ? 'Resto del trabajo (total − abonos ' + formatCLP(depSum) + ' − efectivo)' : 'Resto del trabajo (total − efectivo)';
       document.getElementById('cash-total').textContent = formatCLP(t);
       var r = document.getElementById('cash-rest');
       r.textContent = formatNet(rest);
@@ -6243,9 +6482,9 @@ cerravolt@gmail.com`;
         '<button type="button" class="exp-addbtn" id="cash-add">+ Agregar efectivo recibido</button>' +
         '<div class="exp-net"><span>Total del trabajo</span><span class="mono">'+formatCLP(amount)+'</span></div>' +
         '<div class="exp-net"><span>Efectivo recibido (suma)</span><span class="mono" id="cash-total"></span></div>' +
-        '<div class="exp-net"><span>Resto del trabajo (total − efectivo)</span><span id="cash-rest"></span></div>' +
-        '<div class="exp-empty" id="cash-warn" style="color:var(--danger);" hidden>El efectivo registrado supera el total del trabajo.</div>' +
-        '<div class="fin-note" style="font-size:12px; color:var(--ink-faint); line-height:1.5;">El efectivo se descuenta de la comisión del técnico en la pestaña Pagos.</div>' +
+        '<div class="exp-net"><span id="cash-rest-label">Resto del trabajo (total − efectivo)</span><span id="cash-rest"></span></div>' +
+        '<div class="exp-empty" id="cash-warn" style="color:var(--danger);" hidden>El efectivo (más los abonos) supera el total del trabajo.</div>' +
+        '<div class="fin-note" style="font-size:12px; color:var(--ink-faint); line-height:1.5;">El efectivo se descuenta de la comisión del técnico en la pestaña Pagos. No repitas aquí los abonos: los que recibió el técnico ya se descuentan desde "Abonos del cliente".</div>' +
       '</div>';
       box.querySelectorAll('.exp-item').forEach(function(row){
         var i = Number(row.getAttribute('data-i'));
@@ -6528,19 +6767,25 @@ cerravolt@gmail.com`;
       '<div class="modal-body">' +
         (s.trackingCode ? '<div style="font-family:var(--font-mono); font-size:12.5px; color:var(--ink-faint);">N° de seguimiento <strong style="color:var(--ink); font-size:15px; letter-spacing:.03em;">'+escapeHtml(s.trackingCode)+'</strong></div>' : '') +
         '<div class="detail-top">' +
-          '<span style="display:flex; gap:6px;">' +
-            '<span class="status-pill '+(s.paymentStatus==='pagado'?'pagado':'pendiente')+'">'+(s.paymentStatus==='pagado'?'Pagado':'Pendiente')+'</span>' +
-            '<span class="status-pill '+(s.completed?'realizado':'porhacer')+'">'+(s.completed?'Realizado':'Por realizar')+'</span>' +
+          '<span style="display:flex; gap:6px; flex-wrap:wrap;">' +
+            payPillHtml(s) +
+            (s.ghost ? '' : '<span class="status-pill '+(s.completed?'realizado':'porhacer')+'">'+(s.completed?'Realizado':'Por realizar')+'</span>') +
             (s.techPaymentId ? '<span class="status-pill pagado">Técnico pagado ✓</span>' : '') +
             (s.assignedTo ? '<span class="status-pill asignado">🔒 Asignado a '+escapeHtml(s.assignedTo)+'</span>' : '') +
-            '<span class="status-pill '+(s.invoiced?'facturado':'sinfactura')+'">'+(s.invoiced?('Factura '+escapeHtml(s.invoiceNumber||'emitida')):'Sin factura')+'</span>' +
+            (s.ghost ? '' : '<span class="status-pill '+(s.invoiced?'facturado':'sinfactura')+'">'+(s.invoiced?('Factura '+escapeHtml(s.invoiceNumber||'emitida')):'Sin factura')+'</span>') +
           '</span>' +
         '</div>' +
-        '<div class="button-row">' +
-          '<button class="btn btn-ghost btn-sm" id="m-toggle-done">Marcar como '+(s.completed?'no realizado':'realizado')+'</button>' +
-          '<button class="btn btn-soft btn-sm" id="m-toggle-status">Marcar como '+(s.paymentStatus==='pagado'?'pendiente':'pagado')+'</button>' +
-        '</div>' +
-        '<div class="wa-actions">'+waTechButton(s,'btn-wa')+waClientButton(s,'btn-wa')+'</div>' +
+        (s.ghost
+          ? '<div class="field-hint">👻 Visita sin servicio concretado: no suma en cantidad de servicios ni en montos.'+(s.assignedTo ? ' '+escapeHtml(s.assignedTo)+' sigue viendo el horario apartado.' : '')+'</div>' +
+            '<div class="button-row"><button class="btn btn-primary btn-sm" id="m-ghost">↺ Reactivar servicio</button></div>'
+          : '<div class="button-row">' +
+              '<button class="btn btn-ghost btn-sm" id="m-toggle-done">Marcar como '+(s.completed?'no realizado':'realizado')+'</button>' +
+              '<button class="btn btn-soft btn-sm" id="m-toggle-status">Marcar como '+(s.paymentStatus==='pagado'?'pendiente':'pagado')+'</button>' +
+              '<button class="btn btn-ghost btn-sm" id="m-ghost">👻 Dejar indefinido</button>' +
+            '</div>') +
+        '<div id="m-ghost-msg" class="form-error"></div>' +
+        (!s.ghost && s.ghostPayId && s.techPaymentId === s.ghostPayId ? '<div class="field-hint">⚠ Este servicio ya entró en un pago al técnico; su comisión no se volverá a calcular salvo que elimines ese pago.</div>' : '') +
+        '<div class="wa-actions">'+(s.ghost ? '' : waTechButton(s,'btn-wa'))+waClientButton(s,'btn-wa')+'</div>' +
         '<div class="detail-row"><div class="detail-icon">🗓️</div><div class="detail-text"><div class="l">Fecha y hora</div><div class="v">'+escapeHtml(dateLabel)+'</div></div></div>' +
         '<div class="detail-row"><div class="detail-icon">👤</div><div class="detail-text"><div class="l">Cliente</div><div class="v">'+escapeHtml(s.clientName)+'</div></div></div>' +
         '<div class="detail-row"><div class="detail-icon">📞</div><div class="detail-text"><div class="l">Teléfono</div><div class="v mono"><a href="tel:'+escapeHtml(s.phone)+'">'+escapeHtml(s.phone)+'</a></div></div></div>' +
@@ -6550,6 +6795,7 @@ cerravolt@gmail.com`;
         '<div class="detail-row"><div class="detail-icon">💰</div><div class="detail-text"><div class="l">Monto</div><div class="v mono">'+formatCLP(s.amount)+'</div></div></div>' +
         (s.technician ? '<div class="detail-row"><div class="detail-icon">🔧</div><div class="detail-text"><div class="l">Técnico asignado</div><div class="v">'+escapeHtml(s.technician)+'</div></div></div>' : '') +
         (s.notes ? '<div class="detail-row"><div class="detail-icon">🗒️</div><div class="detail-text"><div class="l">Notas</div><div class="v">'+escapeHtml(s.notes)+'</div></div></div>' : '') +
+        '<div id="m-deposits"></div>' +
         '<div id="m-payment"></div>' +
         '<div id="m-invoice"></div>' +
         '<div id="m-expenses"></div>' +
@@ -6562,17 +6808,39 @@ cerravolt@gmail.com`;
     openModal(html);
     document.getElementById('m-close').onclick = closeModal;
     document.getElementById('m-edit').onclick = function(){ openAppointmentForm(Object.assign({id:id}, s)); };
+    setupDeposits(id, s);
     setupPayment(id, s);
-    setupInvoice(id, s);
+    if(!s.ghost) setupInvoice(id, s);
     setupExpenses(id, s);
     var oq = document.getElementById('m-open-quote');
     if(oq) oq.onclick = function(){ closeModal(); if(window.CVApp) window.CVApp.openQuote(s.quoteNumber); };
-    document.getElementById('m-toggle-status').onclick = async function(){
+    document.getElementById('m-ghost').onclick = async function(){
+      var cur = state.services.get(id) || s;
+      if(!cur.ghost){
+        var why = cur.techPaymentId ? 'ya fue incluido en un pago al técnico (elimina ese pago primero)'
+          : cur.paymentStatus === 'pagado' ? 'está marcado como pagado (márcalo como pendiente primero)'
+          : cur.invoiced ? 'tiene factura (quita la factura primero)' : '';
+        if(why){
+          var m = document.getElementById('m-ghost-msg');
+          m.textContent = 'No se puede dejar indefinido: ' + why + '. Si cobraste la visita, puedes dejarlo como servicio normal y cambiar el monto al valor de la visita.';
+          m.classList.add('show');
+          return;
+        }
+      }
+      try{ await setGhost(id, !cur.ghost); closeModal(); }
+      catch(err){
+        console.error(err);
+        var e = document.getElementById('m-ghost-msg'); e.textContent = 'No se pudo guardar. Intenta de nuevo.'; e.classList.add('show');
+      }
+    };
+    var tStatus = document.getElementById('m-toggle-status');
+    if(tStatus) tStatus.onclick = async function(){
       var next = s.paymentStatus==='pagado' ? 'pendiente' : 'pagado';
       await setPaymentStatus(id, next);
       closeModal();
     };
-    document.getElementById('m-toggle-done').onclick = async function(){
+    var tDone = document.getElementById('m-toggle-done');
+    if(tDone) tDone.onclick = async function(){
       await setCompleted(id, !s.completed);
       closeModal();
     };
