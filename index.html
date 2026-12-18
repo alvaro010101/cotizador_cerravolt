@@ -587,6 +587,7 @@
   #agendaRoot .done-toggle.checked{ background:var(--accent); border-color:var(--accent); color:#fff; }
   #agendaRoot .done-toggle svg{ width:12px; height:12px; display:block; }
   #agendaRoot .service-card.is-done{ opacity:.65; }
+  #agendaRoot [hidden]{ display:none !important; }
   /* Pendientes y cobranza */
   #agendaRoot .tab .count.alert{ background:var(--danger); color:#fff; border-radius:10px; padding:1px 7px; font-size:11px; margin-left:4px; }
   #agendaRoot .tab .count.alert:empty{ display:none; }
@@ -3443,7 +3444,13 @@ cerravolt@gmail.com</textarea>
   async function deleteQuoteByNum(num){
     if(!confirm('¿Eliminar la cotización N° ' + num + '? Irá a la papelera (Agenda → Pendientes → Papelera) y la puedes recuperar.')) return;
     try{
-      await window.CVAgenda.trashDoc('quotes', num);
+      try{
+        await window.CVAgenda.trashDoc('quotes', num);
+      }catch(e){
+        // Una cotización con muchas imágenes puede no caber en la papelera: se ofrece borrarla directo
+        if(!(e && e.code === 'invalid-argument') || !confirm('Esta cotización es muy pesada para guardarla en la papelera. ¿Eliminarla definitivamente? No se podrá recuperar.')) throw e;
+        await userQuotesRef().doc(num).delete();
+      }
       if(currentNum === num) currentNum = null;
       await refreshSavedList();
       showSaveStatus('Eliminada N° ' + num);
@@ -3754,6 +3761,12 @@ cerravolt@gmail.com`;
       technician: data.technician || '', paymentStatus: data.paymentStatus || 'pendiente',
       notes: data.notes || ''
     };
+    // Factura e IVA del monto: 'none' | 'incluido' (el monto ya trae IVA) | 'neto' (se suma el 19%)
+    if(data.vat){
+      var prev = existingId ? (state.services.get(existingId) || {}) : {};
+      if(data.vat === 'none'){ payload.invoiced = false; payload.invoiceNumber = ''; payload.invoiceDate = ''; payload.ivaMode = 'incluido'; }
+      else { payload.invoiced = true; payload.ivaMode = data.vat; payload.invoiceDate = prev.invoiceDate || isoFromDate(new Date()); if(!existingId) payload.invoiceNumber = ''; }
+    }
     if(!existingId && data.deposit && Number(data.deposit.amount) > 0){
       payload.deposits = [{ id: newExpId(), amount: Number(data.deposit.amount), method: data.deposit.method || 'transferencia',
         date: isoFromDate(new Date()), byTech: data.deposit.method === 'efectivo' && !!data.deposit.byTech, note: data.deposit.note || '' }];
@@ -4795,7 +4808,7 @@ cerravolt@gmail.com`;
     state.services.forEach(function(v){
       if(v.ghost || (v.date||'').slice(0,7)!==prefix) return;
       count++;
-      var amt = Number(v.amount)||0, got = collectedOf(v, amt);
+      var amt = totalDue(v), got = collectedOf(v, amt);
       paid += got; pending += amt - got;
       spent += expensesTotal(v);
     });
@@ -4862,6 +4875,7 @@ cerravolt@gmail.com`;
       '</div>' +
       '<div class="service-right">' +
         '<span class="amount">'+formatCLP(s.amount)+'</span>' +
+        (s.invoiced && s.ivaMode==='neto' && !ghost ? '<span class="card-exp">+ IVA = '+formatCLP(totalDue(s))+'</span>' : '') +
         (expensesTotal(s)>0 ? '<span class="card-exp">Gastos '+formatCLP(expensesTotal(s))+'</span>' : '') +
         (s.invoiced ? '<span class="card-exp">🧾 Factura '+escapeHtml(s.invoiceNumber||'emitida')+'</span>' : '') +
         (Number(s.cashAmount)>0 ? '<span class="card-exp">💵 Efectivo '+formatCLP(s.cashAmount)+'</span>' : '') +
@@ -4899,7 +4913,7 @@ cerravolt@gmail.com`;
     var items = servicesInRange(rangeStart, rangeEnd);
     var pending=0, paid=0;
     var real = items.filter(function(s){ return !s.ghost; }), nGhost = items.length - real.length;
-    real.forEach(function(s){ var amt = Number(s.amount)||0, got = collectedOf(s, amt); paid += got; pending += amt - got; });
+    real.forEach(function(s){ var amt = totalDue(s), got = collectedOf(s, amt); paid += got; pending += amt - got; });
     var chips = '<span class="chip"><span class="dot" style="background:var(--accent)"></span>' + real.length + (real.length===1?' cita':' citas') + '</span>';
     if(nGhost) chips += '<span class="chip ghost">👻 ' + nGhost + (nGhost===1?' indefinido':' indefinidos') + '</span>';
     if(pending>0) chips += '<span class="chip amber"><span class="dot"></span>Por cobrar <span class="val">'+formatCLP(pending)+'</span></span>';
@@ -5347,7 +5361,7 @@ cerravolt@gmail.com`;
     items.forEach(function(s){
       var a = Number(s.amount)||0;
       billed += a; spent += expensesTotal(s);
-      var got = collectedOf(s, a); paid += got; pending += a - got;
+      var tot = totalDue(s), got = collectedOf(s, tot); paid += got; pending += tot - got;
       if(!s.invoiced) uninvoicedAmt += a;
       soldNet += serviceNet(s);
     });
@@ -6734,6 +6748,12 @@ cerravolt@gmail.com`;
             '<div class="combo-panel" id="tech-panel" hidden></div></div></div>' +
         '</div>' +
         (data.ghost ? '<div class="field-hint">👻 Este servicio está indefinido. Para cobrarlo, primero reactívalo desde el detalle.</div>' : '') +
+        (data.ghost ? '' :
+          '<div class="field"><label>Factura e IVA</label><select id="f-vat">' +
+            '<option value="none"'+(!data.invoiced?' selected':'')+'>Sin factura</option>' +
+            '<option value="incluido"'+(data.invoiced && data.ivaMode!=='neto'?' selected':'')+'>Con factura · el monto YA incluye IVA</option>' +
+            '<option value="neto"'+(data.invoiced && data.ivaMode==='neto'?' selected':'')+'>Con factura · el monto es NETO (se suma IVA 19%)</option>' +
+          '</select><div class="field-hint" id="f-vat-calc"></div></div>') +
         '<div class="field"'+(data.ghost?' hidden':'')+'><label>Estado de cobro</label><select id="f-status">' +
           '<option value="pendiente"'+(data.paymentStatus!=='pagado'?' selected':'')+'>Pendiente</option>' +
           '<option value="pagado"'+(data.paymentStatus==='pagado'?' selected':'')+'>Pagado</option>' +
@@ -6756,6 +6776,16 @@ cerravolt@gmail.com`;
     document.getElementById('m-close').onclick = closeModal;
     document.getElementById('m-cancel').onclick = closeModal;
     setupTechCombo();
+    var vatSel = document.getElementById('f-vat');
+    function paintVat(){
+      var box = document.getElementById('f-vat-calc');
+      if(!vatSel || !box) return;
+      var a = Number(document.getElementById('f-amount').value) || 0;
+      if(vatSel.value === 'none' || !a){ box.textContent = ''; return; }
+      var c = ivaOf({ invoiced: true, amount: a, ivaMode: vatSel.value });
+      box.innerHTML = 'Neto <b>'+formatCLP(c.net)+'</b> + IVA <b>'+formatCLP(c.iva)+'</b> = <b>Total a cobrar al cliente '+formatCLP(c.total)+'</b>';
+    }
+    if(vatSel){ vatSel.onchange = paintVat; document.getElementById('f-amount').addEventListener('input', paintVat); paintVat(); }
     var depMethod = document.getElementById('f-dep-method');
     if(depMethod) depMethod.onchange = function(){ document.getElementById('f-dep-tech-row').hidden = depMethod.value !== 'efectivo'; };
     document.getElementById('f-address-maps').onclick = function(){
@@ -6788,6 +6818,7 @@ cerravolt@gmail.com`;
         paymentStatus: document.getElementById('f-status').value,
         notes: document.getElementById('f-notes').value.trim()
       };
+      if(vatSel) payload.vat = vatSel.value;
       var depEl = document.getElementById('f-dep');
       if(depEl && Number(depEl.value) > 0){
         payload.deposit = { amount: Number(depEl.value), method: depMethod.value, byTech: document.getElementById('f-dep-tech').checked,
@@ -7321,7 +7352,7 @@ cerravolt@gmail.com`;
         '<div class="detail-row"><div class="detail-icon">📍</div><div class="detail-text"><div class="l">Dirección</div><div class="v"><a href="'+mapsUrl(s.address)+'" target="_blank" rel="noopener">'+escapeHtml(s.address)+' ↗</a></div></div></div>' +
         '<div class="detail-row"><div class="detail-icon">📝</div><div class="detail-text"><div class="l">Descripción</div><div class="v">'+escapeHtml(s.description)+'</div></div></div>' +
         (s.quoteNumber ? '<div class="detail-row"><div class="detail-icon">#</div><div class="detail-text"><div class="l">N° de cotización</div><div class="v mono">'+escapeHtml(s.quoteNumber)+' <button class="btn btn-ghost btn-sm" id="m-open-quote" style="margin-left:8px;">Ver cotización</button></div></div></div>' : '') +
-        '<div class="detail-row"><div class="detail-icon">💰</div><div class="detail-text"><div class="l">Monto</div><div class="v mono">'+formatCLP(s.amount)+'</div></div></div>' +
+        '<div class="detail-row"><div class="detail-icon">💰</div><div class="detail-text"><div class="l">Monto</div><div class="v mono">'+formatCLP(s.amount)+(s.invoiced && s.ivaMode==='neto' ? ' <span class="fin-exp">+ IVA = <b>'+formatCLP(totalDue(s))+'</b> a cobrar</span>' : '')+'</div></div></div>' +
         (s.technician ? '<div class="detail-row"><div class="detail-icon">🔧</div><div class="detail-text"><div class="l">Técnico asignado</div><div class="v">'+escapeHtml(s.technician)+'</div></div></div>' : '') +
         (s.notes ? '<div class="detail-row"><div class="detail-icon">🗒️</div><div class="detail-text"><div class="l">Notas</div><div class="v">'+escapeHtml(s.notes)+'</div></div></div>' : '') +
         '<div id="m-deposits"></div>' +
