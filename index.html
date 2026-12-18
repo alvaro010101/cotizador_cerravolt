@@ -523,7 +523,7 @@
   #agendaRoot .side-summary-row .v.amber{ color:var(--amber-ink); }
   #agendaRoot .side-summary-row .v.green{ color:var(--green-ink); }
 
-  #agendaRoot .sidebar-footer{ margin-top:auto; font-size:11px; color:var(--ink-faint); display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  #agendaRoot .sidebar-footer{ margin-top:auto; font-size:11px; color:var(--ink-faint); display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
 
   /* login */
   #agendaRoot .login-screen{ min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px; background:var(--paper); }
@@ -587,6 +587,22 @@
   #agendaRoot .done-toggle.checked{ background:var(--accent); border-color:var(--accent); color:#fff; }
   #agendaRoot .done-toggle svg{ width:12px; height:12px; display:block; }
   #agendaRoot .service-card.is-done{ opacity:.65; }
+  /* Pendientes y cobranza */
+  #agendaRoot .tab .count.alert{ background:var(--danger); color:#fff; border-radius:10px; padding:1px 7px; font-size:11px; margin-left:4px; }
+  #agendaRoot .tab .count.alert:empty{ display:none; }
+  #agendaRoot .todo-wrap{ display:flex; flex-direction:column; gap:18px; }
+  #agendaRoot .todo-sec{ display:flex; flex-direction:column; gap:8px; }
+  #agendaRoot .todo-sec h3{ margin:0; font-size:15px; font-family:var(--font-display); color:var(--ink); }
+  #agendaRoot .todo-item{ display:flex; justify-content:space-between; align-items:center; gap:10px 16px; flex-wrap:wrap; border:1px solid var(--border); border-radius:var(--radius-md); background:var(--surface); padding:11px 13px; }
+  #agendaRoot .todo-item .ti-info{ display:flex; flex-direction:column; gap:2px; min-width:200px; flex:1; font-size:12.5px; color:var(--ink-soft); }
+  #agendaRoot .todo-item .ti-info b{ font-size:14px; color:var(--ink); }
+  #agendaRoot .todo-item .ti-money{ font-family:var(--font-mono); font-weight:700; font-size:16px; color:var(--amber-ink); }
+  #agendaRoot .todo-item .ti-actions{ display:flex; gap:6px; flex-wrap:wrap; }
+  #agendaRoot a.btn{ text-decoration:none; display:inline-flex; align-items:center; justify-content:center; }
+  #agendaRoot .btn.btn-wsp{ background:#25d366; color:#06331a; border-color:#25d366; }
+  #agendaRoot .btn.off{ opacity:.45; pointer-events:none; }
+  #agendaRoot textarea.cfg{ width:100%; border:1px solid var(--border); background:var(--surface-2); color:var(--ink); border-radius:var(--radius-sm); padding:9px 10px; font:inherit; font-size:13px; }
+
   /* Indefinidos ("fantasma"): visita sin servicio concretado. No suman en cantidad ni en montos */
   #agendaRoot{ --ghost:#7d8598; --ghost-soft:rgba(125,133,152,.13); }
   #agendaRoot .service-card.ghost{ border:1px dashed var(--ghost); background:var(--ghost-soft); box-shadow:none; }
@@ -1533,6 +1549,8 @@ cerravolt@gmail.com</textarea>
 
     <div class="sidebar-footer">
       <button class="btn btn-ghost btn-sm" id="btn-back">← Cotizador</button>
+      <button class="btn btn-ghost btn-sm" id="btn-backup" title="Descargar o restaurar una copia de tus datos">💾 Respaldo</button>
+      <button class="btn btn-ghost btn-sm" id="btn-trash" title="Recuperar lo eliminado">🗑 Papelera</button>
       <button class="btn btn-ghost btn-sm" id="btn-import" title="Copiar datos desde la agenda antigua">Importar datos antiguos</button>
     </div>
   </aside>
@@ -1540,6 +1558,8 @@ cerravolt@gmail.com</textarea>
   <main class="main">
     <nav class="tabs">
       <button class="tab active" data-tab="agenda" id="tab-agenda">Agenda</button>
+      <button class="tab" data-tab="pendientes" id="tab-pendientes">Pendientes<span class="count alert" id="todo-count"></span></button>
+      <button class="tab" data-tab="cobranza" id="tab-cobranza">Cobranza<span class="count alert" id="due-count"></span></button>
       <button class="tab" data-tab="clientes" id="tab-clientes">Clientes <span class="count" id="clients-count"></span></button>
       <button class="tab" data-tab="tecnicos" id="tab-tecnicos">Técnicos <span class="count" id="techs-count"></span></button>
       <button class="tab" data-tab="pagos" id="tab-pagos">Pagos</button>
@@ -1548,6 +1568,9 @@ cerravolt@gmail.com</textarea>
       <button class="tab" data-tab="comparar" id="tab-comparar">Comparar</button>
       <button class="tab" data-tab="informe" id="tab-informe">Informe</button>
     </nav>
+
+    <section id="view-pendientes" hidden><div id="todo-results" class="todo-wrap"></div></section>
+    <section id="view-cobranza" hidden><div id="due-results" class="todo-wrap"></div></section>
 
     <section id="view-agenda">
       <div class="agenda-header">
@@ -1989,6 +2012,11 @@ cerravolt@gmail.com</textarea>
       this.show('cotizador');
       switchTab('cotizacion');
       await loadQuoteByNum(num);
+    },
+    // Tras restaurar desde la papelera o un respaldo, se vuelven a leer las listas del cotizador
+    reloadSaved(){
+      if(!currentUser) return;
+      refreshSavedList(); refreshClientsList(); refreshGlassTypes(); refreshCustomConds();
     }
   };
   window.CVApp = CVApp;
@@ -3413,9 +3441,9 @@ cerravolt@gmail.com</textarea>
   }
 
   async function deleteQuoteByNum(num){
-    if(!confirm('¿Eliminar la cotización N° ' + num + '? Esta acción no se puede deshacer.')) return;
+    if(!confirm('¿Eliminar la cotización N° ' + num + '? Irá a la papelera (Agenda → Pendientes → Papelera) y la puedes recuperar.')) return;
     try{
-      await userQuotesRef().doc(num).delete();
+      await window.CVAgenda.trashDoc('quotes', num);
       if(currentNum === num) currentNum = null;
       await refreshSavedList();
       showSaveStatus('Eliminada N° ' + num);
@@ -3555,6 +3583,7 @@ cerravolt@gmail.com`;
     advances: new Map(),   // id -> adelanto a un técnico
     blocks: new Map(),     // id -> horario apartado desde AbreYa (sin detalle)
     techPayments: new Map(),// id -> pago registrado a un técnico (período + monto + método)
+    settings: {},          // datos bancarios, mensajes y fecha del último respaldo (meta/ajustes)
     selectedDate: isoFromDate(new Date()),
     calYear: new Date().getFullYear(),
     calMonth: new Date().getMonth(),
@@ -3632,6 +3661,13 @@ cerravolt@gmail.com`;
       console.error('clients snapshot error', err);
       showBanner('No se pudo sincronizar los clientes (' + err.code + '). Revisa las reglas de Firestore.');
     }));
+
+    unsubs.push(db.collection('meta').onSnapshot(function(snap){
+      var st = {};
+      snap.docs.forEach(function(d){ if(d.id === 'ajustes') st = d.data(); });
+      state.settings = st;
+      renderAll();
+    }, function(err){ console.error('settings snapshot error', err); }));
 
     unsubs.push(db.collection('technicians').orderBy('name').onSnapshot(function(snap){
       var m = new Map();
@@ -3740,7 +3776,7 @@ cerravolt@gmail.com`;
   }
 
   async function deleteAppointment(id){
-    await state.db.collection('services').doc(id).delete();
+    await trashDoc('services', id);
   }
 
   async function setGhost(id, ghost){
@@ -3749,6 +3785,460 @@ cerravolt@gmail.com`;
     var data = ghost ? { ghost: true, completed: false, ghostAt: isoFromDate(new Date()) } : { ghost: false, ghostPayId: cur.techPaymentId || '' };
     await state.db.collection('services').doc(id).update(data);
   }
+
+  /* ---------------- comprobante de abono ---------------- */
+  function receiptLines(r){
+    var s = r.s, d = r.d;
+    return [
+      ['Cliente', s.clientName || ''],
+      ['Servicio', s.description || ''],
+      ['Fecha del servicio', fmtShortDate(s.date)],
+      ['Fecha del abono', d.date ? fmtShortDate(d.date) : '—'],
+      ['Forma de pago', PAY_METHODS[d.method] || d.method || '—']
+    ];
+  }
+  function receiptMessage(r){
+    var s = r.s, d = r.d, rest = balanceOf(s);
+    var lines = ['*Comprobante de abono - CerraVolt*', 'N° ' + r.number, '',
+      'Hola ' + s.clientName + ', recibimos su abono de *' + formatCLP(d.amount) + '*.', ''];
+    receiptLines(r).slice(1).forEach(function(x){ lines.push('• *' + x[0] + ':* ' + x[1]); });
+    lines.push('', 'Total: ' + formatCLP(totalDue(s)), 'Abonado: ' + formatCLP(receivedTotal(s)), '*Saldo pendiente: ' + formatCLP(rest) + '*');
+    if(rest > 0) lines.push('', 'Para pagar el saldo puede transferir a:', bankText());
+    lines.push('', '¡Gracias por confiar en nosotros!');
+    return lines.join('\n');
+  }
+  function receiptPdfOptions(r){
+    var s = r.s, d = r.d, rest = balanceOf(s);
+    var row = function(l, v, strong){ return '<tr><td style="padding:8px 0; color:#4a5b73; border-bottom:1px solid #e2e8f0;">'+l+'</td><td style="padding:8px 0; text-align:right; border-bottom:1px solid #e2e8f0;'+(strong?' font-weight:700; font-size:17px;':'')+'">'+v+'</td></tr>'; };
+    var root = document.createElement('div');
+    root.style.cssText = 'width:794px; box-sizing:border-box; padding:60px 64px; background:#fff; color:#07142a; font-family:Inter, Arial, sans-serif; font-size:14px; line-height:1.5;';
+    root.innerHTML =
+      '<div class="rc-b" style="display:flex; justify-content:space-between; border-bottom:3px solid #1a8fd1; padding-bottom:14px; margin-bottom:24px;">' +
+        '<div style="font-size:30px; font-weight:800; letter-spacing:.02em;">CERRA<span style="color:#1a8fd1;">VOLT</span><div style="font-size:12px; font-weight:500; color:#4a5b73;">Seguridad Inteligente</div></div>' +
+        '<div style="text-align:right;"><div style="font-size:18px; font-weight:700;">Comprobante de abono</div><div style="color:#4a5b73;">N° '+escapeHtml(r.number)+'</div></div>' +
+      '</div>' +
+      '<div class="rc-b" style="background:#eef3f9; border-radius:12px; padding:18px 22px; margin-bottom:22px; text-align:center;"><div style="color:#4a5b73;">Monto recibido</div><div style="font-size:34px; font-weight:800;">'+formatCLP(d.amount)+'</div></div>' +
+      '<table class="rc-b" style="width:100%; border-collapse:collapse;">' +
+        receiptLines(r).map(function(x){ return row(x[0], escapeHtml(x[1])); }).join('') +
+        row('Total del servicio', formatCLP(totalDue(s))) + row('Total abonado', formatCLP(receivedTotal(s))) + row('Saldo pendiente', formatCLP(rest), true) +
+      '</table>' +
+      (rest > 0 ? '<div class="rc-b" style="margin-top:26px;"><div style="font-weight:700; margin-bottom:6px;">Datos para pagar el saldo</div><div style="white-space:pre-line;">'+escapeHtml(bankText())+'</div></div>' : '') +
+      '<div class="rc-b" style="margin-top:34px; color:#7c8ba3; font-size:12px;">Este comprobante no reemplaza una boleta ni una factura.</div>';
+    return { root: root, fileName: 'CerraVolt - Comprobante ' + r.number + '.pdf', rows: '.rc-b' };
+  }
+
+  /* ---------------- cobranza: datos bancarios y mensajes ---------------- */
+  var DEFAULT_COBRO = 'Hola {cliente}, le escribimos de *CerraVolt*.\n\nTiene un saldo pendiente de *{saldo}* por el servicio: {servicio} ({fecha}).\n{detalle}\n\nPuede transferir a:\n{banco}\n\nCuando realice el pago, envíenos el comprobante por este medio. ¡Gracias!';
+  var DEFAULT_ABONO = 'Hola {cliente}, le escribimos de *CerraVolt*.\n\nPara reservar su servicio del {fecha} ({servicio}) puede abonar *{abono}*.\n{detalle}\n\nDatos para transferir:\n{banco}\n\nEnvíenos el comprobante por este medio. ¡Gracias!';
+  // Si no se han configurado, se usan los datos bancarios que trae la cotización
+  function bankText(){
+    var s = (state.settings.bank || '').trim();
+    if(s) return s;
+    var el = document.getElementById('qBank');
+    return el ? el.defaultValue.trim() : '';
+  }
+  // Abono sugerido para reservar: completar el 50% del total
+  function suggestedDeposit(v){ return Math.max(0, Math.round(totalDue(v) * 0.5) - receivedTotal(v)); }
+  function fillTemplate(tpl, v){
+    var got = receivedTotal(v), total = totalDue(v);
+    var vals = {
+      cliente: v.clientName || '', servicio: v.description || '', fecha: serviceDateLabel(v), codigo: v.trackingCode || '',
+      total: formatCLP(total), abonado: formatCLP(got), saldo: formatCLP(balanceOf(v)), abono: formatCLP(suggestedDeposit(v)), banco: bankText(),
+      detalle: 'Total: ' + formatCLP(total) + (got > 0 ? ' · Abonado: ' + formatCLP(got) + ' · Saldo: ' + formatCLP(balanceOf(v)) : '')
+    };
+    return tpl.replace(/\{(\w+)\}/g, function(m, k){ return Object.prototype.hasOwnProperty.call(vals, k) ? vals[k] : m; });
+  }
+  function collectMessage(v){ return fillTemplate(state.settings.msgCobro || DEFAULT_COBRO, v); }
+  function depositMessage(v){ return fillTemplate(state.settings.msgAbono || DEFAULT_ABONO, v); }
+
+  function addDaysIso(iso, n){ var d = dateFromISO(iso); d.setDate(d.getDate() + n); return isoFromDate(d); }
+  function daysSince(iso){ return Math.round((dateFromISO(isoFromDate(new Date())) - dateFromISO(iso)) / 86400000); }
+  function agoText(iso){ var n = daysSince(iso); return n <= 0 ? 'hoy' : (n === 1 ? 'ayer' : 'hace ' + n + ' días'); }
+
+  // Servicios con saldo por cobrar, separados en: trabajo hecho/fecha pasada, próximos y ya cubiertos
+  function receivables(){
+    var today = isoFromDate(new Date()), out = { due: [], next: [], covered: [] };
+    state.services.forEach(function(v, id){
+      if(v.ghost || v.paymentStatus === 'pagado' || !(totalDue(v) > 0)) return;
+      var s = Object.assign({ id: id }, v);
+      if(balanceOf(v) <= 0) out.covered.push(s);
+      else if(v.completed || v.date < today) out.due.push(s);
+      else out.next.push(s);
+    });
+    var byDate = function(a, b){ return (a.date + (a.time||'')).localeCompare(b.date + (b.time||'')); };
+    out.due.sort(byDate); out.next.sort(byDate); out.covered.sort(byDate);
+    return out;
+  }
+  function unconfirmedSoon(){
+    var today = isoFromDate(new Date()), tomorrow = addDaysIso(today, 1), out = [];
+    state.services.forEach(function(v, id){
+      if(v.ghost || v.completed || (v.date !== today && v.date !== tomorrow)) return;
+      if(v.confirmedFor === v.date + ' ' + v.time) return;
+      out.push(Object.assign({ id: id }, v));
+    });
+    out.sort(function(a, b){ return (a.date + a.time).localeCompare(b.date + b.time); });
+    return out;
+  }
+  function lastContact(v){ return v.followedAt || v.ghostAt || v.date; }
+  var FOLLOW_DAYS = 3;
+  function staleGhosts(){
+    return ghostServices().filter(function(v){ return daysSince(lastContact(v)) >= FOLLOW_DAYS; })
+      .sort(function(a, b){ return lastContact(a).localeCompare(lastContact(b)); });
+  }
+  function confirmMessage(v){
+    var today = isoFromDate(new Date());
+    var lines = 'Hola ' + v.clientName + ', le escribimos de *CerraVolt*.\n\nLe recordamos su servicio de ' + (v.date === today ? 'hoy' : 'mañana') + ', ' +
+      serviceDateLabel(v) + ' a las ' + v.time + ', en ' + v.address + '.\nServicio: ' + v.description + '.';
+    if(receivedTotal(v) > 0 && balanceOf(v) > 0) lines += '\nSaldo por pagar: ' + formatCLP(balanceOf(v)) + '.';
+    return lines + '\n\n¿Nos confirma, por favor? ¡Gracias!';
+  }
+
+  // Botón de WhatsApp que además deja anotado cuándo se escribió
+  function waBtn(v, text, label, mark){
+    var link = v.phone ? waLink(v.phone, text) : '';
+    return '<a class="btn btn-wsp btn-sm'+(link?'':' off')+'" '+(link?'href="'+link+'"':'')+' target="_blank" rel="noopener" data-mark="'+mark+'" data-sid="'+v.id+'"'+(link?'':' title="Falta el teléfono"')+'>📲 '+label+'</a>';
+  }
+  async function markContact(id, kind){
+    var v = state.services.get(id); if(!v) return;
+    var today = isoFromDate(new Date()), data = {};
+    if(kind === 'remind'){ data.remindedAt = today; data.reminderCount = (Number(v.reminderCount)||0) + 1; }
+    else if(kind === 'confirm') data.confirmAskedAt = today;
+    else if(kind === 'follow') data.followedAt = today;
+    else return;
+    await state.db.collection('services').doc(id).update(data);
+  }
+  function itemHtml(v, info, money, actions){
+    return '<div class="todo-item"><div class="ti-info"><b>'+escapeHtml(v.clientName||'Sin nombre')+'</b>' +
+      '<span>'+escapeHtml(v.description||'')+'</span>' + info + '</div>' +
+      (money ? '<div class="ti-money">'+money+'</div>' : '') +
+      '<div class="ti-actions">'+actions+'</div></div>';
+  }
+  function openBtn(v){ return '<button type="button" class="btn btn-ghost btn-sm" data-open="'+v.id+'">Ver</button>'; }
+  function dueItem(v, upcoming){
+    var suggest = upcoming && suggestedDeposit(v) > 0;
+    var text = suggest ? depositMessage(v) : collectMessage(v);
+    var info = '<span>'+fmtShortDate(v.date)+(v.trackingCode?' · '+escapeHtml(v.trackingCode):'')+(upcoming?'':' · '+agoText(v.date))+(v.assignedTo?' · asignado a '+escapeHtml(v.assignedTo):'')+'</span>' +
+      '<span>Total '+formatCLP(totalDue(v))+(receivedTotal(v)>0?' · Abonado '+formatCLP(receivedTotal(v)):'')+'</span>' +
+      (v.remindedAt ? '<span>✉ Último mensaje '+agoText(v.remindedAt)+' ('+(v.reminderCount||1)+(Number(v.reminderCount)>1?' veces':' vez')+')</span>' : '');
+    return itemHtml(v, info, formatCLP(balanceOf(v)),
+      waBtn(v, text, suggest ? 'Pedir abono' : 'Cobrar', 'remind') +
+      '<button type="button" class="btn btn-ghost btn-sm" data-copy="'+v.id+'" data-kind="'+(suggest?'abono':'cobro')+'">Copiar mensaje</button>' +
+      openBtn(v));
+  }
+  function wireTodo(box){
+    box.querySelectorAll('[data-mark]').forEach(function(a){
+      a.addEventListener('click', function(){
+        var sid = a.getAttribute('data-sid'), kind = a.getAttribute('data-mark');
+        // con un instante de espera para que el enlace se abra antes de redibujar la lista
+        setTimeout(function(){ markContact(sid, kind).catch(function(e){ console.error(e); }); }, 300);
+      });
+    });
+    box.querySelectorAll('[data-open]').forEach(function(b){ b.onclick = function(){ openDetail(b.getAttribute('data-open')); }; });
+    box.querySelectorAll('[data-confirm]').forEach(function(b){
+      b.onclick = async function(){
+        var id = b.getAttribute('data-confirm'), v = state.services.get(id);
+        if(v) await state.db.collection('services').doc(id).update({ confirmedFor: v.date + ' ' + v.time });
+      };
+    });
+    box.querySelectorAll('[data-paid]').forEach(function(b){
+      b.onclick = async function(){
+        var id = b.getAttribute('data-paid'), v = state.services.get(id);
+        if(v && confirm('¿Marcar como pagado el servicio de ' + v.clientName + '?')) await setPaymentStatus(id, 'pagado');
+      };
+    });
+    box.querySelectorAll('[data-copy]').forEach(function(b){
+      b.onclick = async function(){
+        var id = b.getAttribute('data-copy'), v = state.services.get(id);
+        if(!v) return;
+        var s = Object.assign({ id: id }, v);
+        var text = b.getAttribute('data-kind') === 'abono' ? depositMessage(s) : collectMessage(s);
+        try{ await navigator.clipboard.writeText(text); b.textContent = 'Copiado ✓'; }
+        catch(e){ prompt('Copia el mensaje:', text); }
+      };
+    });
+    box.querySelectorAll('[data-go]').forEach(function(b){
+      b.onclick = function(){
+        var go = b.getAttribute('data-go');
+        if(go === 'cobranza'){ switchTab('cobranza'); renderCobranzaTab(); }
+        else if(go === 'backup') openBackupModal();
+        else if(go === 'trash') openTrashModal();
+        else if(go === 'ajustes') openCollectSettings();
+      };
+    });
+  }
+  function backupAge(){ return state.settings.lastBackupAt ? daysSince(state.settings.lastBackupAt) : null; }
+
+  function renderTodoBadges(){
+    if(!state.dbReady){ document.getElementById('todo-count').textContent = ''; document.getElementById('due-count').textContent = ''; return; }
+    var today = isoFromDate(new Date()), r = receivables();
+    var n = unconfirmedSoon().filter(function(v){ return v.confirmAskedAt !== today; }).length + staleGhosts().length +
+      r.due.filter(function(v){ return !v.remindedAt || daysSince(v.remindedAt) >= FOLLOW_DAYS; }).length;
+    document.getElementById('todo-count').textContent = n || '';
+    document.getElementById('due-count').textContent = r.due.length || '';
+  }
+
+  function renderPendientesTab(){
+    var box = document.getElementById('todo-results');
+    if(!state.dbReady) return;
+    var today = isoFromDate(new Date());
+    var soon = unconfirmedSoon(), stale = staleGhosts(), r = receivables(), age = backupAge();
+    var owed = r.due.reduce(function(a, v){ return a + balanceOf(v); }, 0);
+    var sec = function(title, body){ return '<div class="todo-sec"><h3>'+title+'</h3>'+body+'</div>'; };
+    var none = function(t){ return '<div class="field-hint">✓ '+t+'</div>'; };
+
+    var html = sec('📅 Citas por confirmar: hoy y mañana ('+soon.length+')', soon.length ? soon.map(function(v){
+      var info = '<span>'+(v.date === today ? 'Hoy' : 'Mañana')+' a las '+escapeHtml(v.time||'')+' · '+escapeHtml(v.address||'')+'</span>' +
+        (v.confirmAskedAt ? '<span>✉ Confirmación pedida '+agoText(v.confirmAskedAt)+'</span>' : '');
+      return itemHtml(v, info, '', waBtn(v, confirmMessage(v), 'Pedir confirmación', 'confirm') +
+        '<button type="button" class="btn btn-soft btn-sm" data-confirm="'+v.id+'">✓ Confirmada</button>' + openBtn(v));
+    }).join('') : none('No quedan citas por confirmar.'));
+
+    html += sec('💰 Saldos por cobrar ('+r.due.length+')'+(owed ? ' · '+formatCLP(owed) : ''), r.due.length
+      ? r.due.slice(0, 5).map(function(v){ return dueItem(v, false); }).join('') +
+        '<button type="button" class="btn btn-ghost btn-sm" data-go="cobranza">Ver toda la cobranza'+(r.due.length > 5 ? ' ('+(r.due.length - 5)+' más)' : '')+' ›</button>'
+      : none('No hay saldos vencidos.') + '<button type="button" class="btn btn-ghost btn-sm" data-go="cobranza">Ver cobranza ›</button>');
+
+    html += sec('👻 Indefinidos sin seguimiento hace '+FOLLOW_DAYS+' días o más ('+stale.length+')', stale.length ? stale.map(function(v){
+      var info = '<span>'+(v.followedAt ? 'Último seguimiento ' : 'Indefinido desde ')+agoText(lastContact(v))+' · '+formatCLP(v.amount)+'</span>';
+      return itemHtml(v, info, '', waBtn(v, clientWaMessage(v), 'Hacer seguimiento', 'follow') + openBtn(v));
+    }).join('') : none('No hay indefinidos atrasados.'));
+
+    html += sec('💾 Respaldo y papelera', '<div class="todo-item"><div class="ti-info">' +
+      (age == null ? '<b>Aún no has descargado un respaldo.</b>' : '<b>Último respaldo: '+agoText(state.settings.lastBackupAt)+'</b>') +
+      '<span>'+(age == null || age >= 7 ? 'Conviene descargar uno por semana.' : 'Al día.')+'</span></div>' +
+      '<div class="ti-actions"><button type="button" class="btn btn-'+(age == null || age >= 7 ? 'primary' : 'ghost')+' btn-sm" data-go="backup">Abrir respaldo</button><button type="button" class="btn btn-ghost btn-sm" data-go="trash">🗑 Papelera</button></div></div>');
+
+    box.innerHTML = html;
+    wireTodo(box);
+  }
+
+  function renderCobranzaTab(){
+    var box = document.getElementById('due-results');
+    if(!state.dbReady) return;
+    var r = receivables();
+    var sum = function(l){ return l.reduce(function(a, v){ return a + balanceOf(v); }, 0); };
+    var stat = function(l, v){ return '<div class="pay-stat"><div class="l">'+l+'</div><div class="v">'+v+'</div></div>'; };
+    var clients = new Set(r.due.concat(r.next).map(function(v){ return v.clientId || v.clientName; }));
+    var html = '<div class="pay-stat-grid">' + stat('Por cobrar (total)', formatCLP(sum(r.due) + sum(r.next))) +
+        stat('Trabajos hechos o atrasados', formatCLP(sum(r.due))) + stat('Próximos servicios', formatCLP(sum(r.next))) + stat('Clientes con saldo', clients.size) + '</div>' +
+      '<div class="button-row"><button type="button" class="btn btn-soft btn-sm" data-go="ajustes">⚙ Datos bancarios y mensajes</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" id="btn-export-due">⬇ CSV</button></div><div class="wa-hint" id="due-hint" hidden></div>';
+    html += '<div class="todo-sec"><h3>Por cobrar: trabajo hecho o fecha pasada ('+r.due.length+')</h3>' +
+      (r.due.length ? r.due.map(function(v){ return dueItem(v, false); }).join('') : '<div class="field-hint">✓ No hay saldos atrasados.</div>') + '</div>';
+    html += '<div class="todo-sec"><h3>Próximos servicios ('+r.next.length+')</h3>' +
+      (r.next.length ? r.next.map(function(v){ return dueItem(v, true); }).join('') : '<div class="field-hint">No hay servicios próximos con saldo.</div>') + '</div>';
+    if(r.covered.length){
+      html += '<div class="todo-sec"><h3>Ya pagaron todo, falta marcarlos ('+r.covered.length+')</h3>' + r.covered.map(function(v){
+        return itemHtml(v, '<span>'+fmtShortDate(v.date)+' · recibido '+formatCLP(receivedTotal(v))+'</span>', '',
+          '<button type="button" class="btn btn-primary btn-sm" data-paid="'+v.id+'">Marcar como pagado</button>' + openBtn(v));
+      }).join('') + '</div>';
+    }
+    box.innerHTML = html;
+    wireTodo(box);
+    document.getElementById('btn-export-due').onclick = function(){
+      var rows = [['N° de seguimiento','Fecha','Cliente','Teléfono','Servicio','Total','Abonado','Saldo','Situación','Último mensaje']];
+      [['due','Atrasado'], ['next','Próximo']].forEach(function(g){
+        r[g[0]].forEach(function(v){ rows.push([v.trackingCode||'', v.date, v.clientName||'', v.phone||'', v.description||'', totalDue(v), receivedTotal(v), balanceOf(v), g[1], v.remindedAt||'']); });
+      });
+      saveCsv('cobranza-cerravolt-' + isoFromDate(new Date()) + '.csv', rowsToCsv(rows), document.getElementById('btn-export-due'), document.getElementById('due-hint'));
+    };
+  }
+
+  function openCollectSettings(){
+    openModal(
+      '<div class="modal-head"><h2>Datos bancarios y mensajes</h2><button class="icon-btn" id="m-close">✕</button></div>' +
+      '<div class="modal-body">' +
+        '<div class="field"><label>Datos bancarios (van en los mensajes y comprobantes)</label><textarea class="cfg" id="cfg-bank" rows="6">'+escapeHtml(bankText())+'</textarea></div>' +
+        '<div class="field"><label>Mensaje para cobrar un saldo</label><textarea class="cfg" id="cfg-cobro" rows="8">'+escapeHtml(state.settings.msgCobro || DEFAULT_COBRO)+'</textarea></div>' +
+        '<div class="field"><label>Mensaje para pedir abono (50%)</label><textarea class="cfg" id="cfg-abono" rows="8">'+escapeHtml(state.settings.msgAbono || DEFAULT_ABONO)+'</textarea></div>' +
+        '<div class="field-hint">Palabras que se reemplazan solas: {cliente} {servicio} {fecha} {codigo} {total} {abonado} {saldo} {abono} {detalle} {banco}</div>' +
+        '<div class="form-error" id="cfg-error">No se pudo guardar. Intenta de nuevo.</div>' +
+        '<div class="modal-actions"><button class="btn btn-ghost" id="cfg-reset">Mensajes originales</button><button class="btn btn-primary" id="m-save">Guardar</button></div>' +
+      '</div>');
+    document.getElementById('m-close').onclick = closeModal;
+    document.getElementById('cfg-reset').onclick = function(){
+      document.getElementById('cfg-cobro').value = DEFAULT_COBRO;
+      document.getElementById('cfg-abono').value = DEFAULT_ABONO;
+    };
+    document.getElementById('m-save').onclick = async function(){
+      var cobro = document.getElementById('cfg-cobro').value.trim(), abono = document.getElementById('cfg-abono').value.trim();
+      try{
+        await state.db.collection('meta').doc('ajustes').set({
+          bank: document.getElementById('cfg-bank').value.trim(),
+          msgCobro: cobro === DEFAULT_COBRO ? '' : cobro,
+          msgAbono: abono === DEFAULT_ABONO ? '' : abono
+        }, { merge: true });
+        closeModal();
+      }catch(err){ console.error(err); document.getElementById('cfg-error').classList.add('show'); }
+    };
+  }
+
+  /* ---------------- papelera ---------------- */
+  var TRASH_TYPES = { services:'Cita', quotes:'Cotización', technicians:'Técnico', purchases:'Compra o gasto', advances:'Adelanto' };
+  function trashLabel(col, id, v){
+    if(col === 'services') return (v.clientName||'') + ' · ' + fmtShortDate(v.date) + (v.trackingCode ? ' · ' + v.trackingCode : '') + ' · ' + formatCLP(v.amount);
+    if(col === 'quotes') return 'N° ' + id + ((v.client && v.client.name) ? ' · ' + v.client.name : '');
+    if(col === 'technicians') return v.name || '';
+    if(col === 'purchases') return (v.desc||'') + ' · ' + fmtShortDate(v.date) + ' · ' + formatCLP(v.net);
+    return (v.technician||'') + ' · ' + fmtShortDate(v.date) + ' · ' + formatCLP(v.amount);
+  }
+  // Mueve un registro a la papelera (se guarda la copia y se borra el original en una sola operación)
+  async function trashDoc(col, id){
+    var ref = state.db.collection(col).doc(id);
+    var snap = await ref.get();
+    if(!snap.exists) return;
+    var data = snap.data(), batch = state.db.firestore.batch();
+    batch.set(state.db.collection('trash').doc(), { col: col, origId: id, data: data, label: trashLabel(col, id, data), deletedAt: new Date().toISOString() });
+    batch.delete(ref);
+    await batch.commit();
+  }
+  // Devuelve un aviso si el registro tuvo que cambiar al restaurarse
+  async function restoreTrash(tid){
+    var tref = state.db.collection('trash').doc(tid);
+    var tsnap = await tref.get();
+    if(!tsnap.exists) return '';
+    var item = tsnap.data();
+    if(!TRASH_TYPES[item.col]) return '';
+    var data = Object.assign({}, item.data), id = item.origId, note = '';
+    var existing = await state.db.collection(item.col).doc(id).get();
+    if(existing.exists){
+      if(item.col === 'quotes'){
+        // El número ya lo usa otra cotización: se restaura con el siguiente número libre
+        var all = await state.db.collection('quotes').get(), max = 0;
+        all.docs.forEach(function(d){ var n = parseInt(d.id, 10); if(n > max) max = n; });
+        id = String(max + 1).padStart(4, '0');
+        data.num = id;
+        note = 'El N° ' + item.origId + ' ya está en uso: la cotización se restauró como N° ' + id + '.';
+      } else {
+        id = state.db.collection(item.col).doc().id;
+      }
+    }
+    // Si el pago al técnico que lo incluía ya no existe, vuelve a quedar pendiente
+    if(data.techPaymentId && !state.techPayments.has(data.techPaymentId)){ delete data.techPaymentId; delete data.techPaidAt; }
+    var batch = state.db.firestore.batch();
+    batch.set(state.db.collection(item.col).doc(id), data);
+    batch.delete(tref);
+    await batch.commit();
+    if(item.col === 'quotes' && window.CVApp && window.CVApp.reloadSaved) window.CVApp.reloadSaved();
+    return note;
+  }
+  async function openTrashModal(message){
+    openModal('<div class="modal-head"><h2>🗑 Papelera</h2><button class="icon-btn" id="m-close">✕</button></div><div class="modal-body" id="trash-body"><div class="field-hint">Cargando…</div></div>');
+    document.getElementById('m-close').onclick = closeModal;
+    var body = document.getElementById('trash-body'), items = [];
+    try{
+      var snap = await state.db.collection('trash').get();
+      items = snap.docs.map(function(d){ return Object.assign({ tid: d.id }, d.data()); });
+    }catch(err){ console.error(err); body.innerHTML = '<div class="field-hint">No se pudo leer la papelera. Intenta de nuevo.</div>'; return; }
+    items.sort(function(a, b){ return (b.deletedAt||'').localeCompare(a.deletedAt||''); });
+    body.innerHTML = (message ? '<div class="field-hint" style="color:var(--green-ink); font-weight:600;">'+escapeHtml(message)+'</div>' : '') +
+      (items.length ? items.map(function(it){
+        return '<div class="todo-item"><div class="ti-info"><b>'+escapeHtml(TRASH_TYPES[it.col] || it.col)+'</b><span>'+escapeHtml(it.label||'')+'</span><span>Eliminado '+agoText(isoFromDate(new Date(it.deletedAt)))+'</span></div>' +
+          '<div class="ti-actions"><button type="button" class="btn btn-primary btn-sm" data-restore="'+it.tid+'">↺ Restaurar</button>' +
+          '<button type="button" class="btn btn-danger btn-sm" data-purge="'+it.tid+'">Borrar para siempre</button></div></div>';
+      }).join('') : '<div class="field-hint">La papelera está vacía.</div>');
+    body.querySelectorAll('[data-restore]').forEach(function(b){
+      b.onclick = async function(){
+        b.disabled = true;
+        try{ var note = await restoreTrash(b.getAttribute('data-restore')); openTrashModal(note || 'Restaurado ✓'); }
+        catch(err){ console.error(err); b.disabled = false; alert('No se pudo restaurar. Intenta de nuevo.'); }
+      };
+    });
+    body.querySelectorAll('[data-purge]').forEach(function(b){
+      b.onclick = async function(){
+        if(!confirm('¿Borrar para siempre? Ya no se podrá recuperar.')) return;
+        try{ await state.db.collection('trash').doc(b.getAttribute('data-purge')).delete(); openTrashModal(); }
+        catch(err){ console.error(err); alert('No se pudo borrar. Intenta de nuevo.'); }
+      };
+    });
+  }
+  document.getElementById('btn-trash').onclick = function(){ openTrashModal(); };
+
+  /* ---------------- respaldo ---------------- */
+  var BACKUP_COLS = ['services','clients','technicians','purchases','advances','techPayments','quotes','glassTypes','conditions','settings','meta','trash'];
+  async function buildBackup(){
+    var out = { app: 'CerraVolt', version: 1, exportedAt: new Date().toISOString(), collections: {} };
+    for(var i = 0; i < BACKUP_COLS.length; i++){
+      var snap = await state.db.collection(BACKUP_COLS[i]).get();
+      out.collections[BACKUP_COLS[i]] = snap.docs.map(function(d){ return { id: d.id, data: d.data() }; });
+    }
+    return out;
+  }
+  // Qué hay en el archivo que no esté en la cuenta: restaurar solo agrega, nunca pisa ni borra
+  async function missingFromBackup(backup){
+    var todo = [];
+    for(var i = 0; i < BACKUP_COLS.length; i++){
+      var col = BACKUP_COLS[i], list = backup.collections[col];
+      if(!Array.isArray(list) || !list.length) continue;
+      var snap = await state.db.collection(col).get();
+      var have = new Set(snap.docs.map(function(d){ return d.id; }));
+      list.forEach(function(x){ if(x && typeof x.id === 'string' && x.id && x.id.indexOf('/') < 0 && x.data && !have.has(x.id)) todo.push({ col: col, id: x.id, data: x.data }); });
+    }
+    return todo;
+  }
+  function openBackupModal(){
+    var last = state.settings.lastBackupAt;
+    openModal(
+      '<div class="modal-head"><h2>💾 Respaldo</h2><button class="icon-btn" id="m-close">✕</button></div>' +
+      '<div class="modal-body">' +
+        '<div class="field-hint">Descarga un archivo con tus citas, clientes, técnicos, compras, pagos y cotizaciones. Guárdalo en un lugar seguro: contiene datos de tus clientes.</div>' +
+        '<div class="field-hint">Último respaldo: <b>'+(last ? agoText(last) : 'nunca')+'</b></div>' +
+        '<button type="button" class="btn btn-primary btn-block" id="bk-download">⬇ Descargar respaldo</button>' +
+        '<div class="field"><label>Restaurar desde un archivo de respaldo</label><input type="file" id="bk-file" accept=".json,application/json"></div>' +
+        '<div class="field-hint">Solo recupera lo que falte: no reemplaza ni borra lo que ya tienes.</div>' +
+        '<div class="wa-hint" id="bk-msg" style="white-space:pre-line;" hidden></div>' +
+        '<div id="bk-confirm"></div>' +
+      '</div>');
+    document.getElementById('m-close').onclick = closeModal;
+    var msg = document.getElementById('bk-msg');
+    var say = function(t){ msg.textContent = t; msg.hidden = false; };
+    document.getElementById('bk-download').onclick = async function(){
+      var btn = document.getElementById('bk-download');
+      btn.disabled = true; say('Preparando el respaldo…');
+      try{
+        var data = await buildBackup();
+        var name = 'respaldo-cerravolt-' + isoFromDate(new Date()) + '.json';
+        var blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+        var url = URL.createObjectURL(blob), a = document.createElement('a');
+        a.href = url; a.download = name;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(function(){ URL.revokeObjectURL(url); }, 4000);
+        await state.db.collection('meta').doc('ajustes').set({ lastBackupAt: isoFromDate(new Date()) }, { merge: true });
+        say('Descargado: ' + name + ' (' + data.collections.services.length + ' citas, ' + data.collections.quotes.length + ' cotizaciones).');
+      }catch(err){ console.error(err); say('No se pudo generar el respaldo. Revisa tu conexión e intenta de nuevo.'); }
+      btn.disabled = false;
+    };
+    document.getElementById('bk-file').onchange = async function(e){
+      var file = e.target.files && e.target.files[0];
+      var slot = document.getElementById('bk-confirm');
+      slot.innerHTML = '';
+      if(!file) return;
+      say('Revisando el archivo…');
+      var todo;
+      try{
+        var backup = JSON.parse(await file.text());
+        if(!backup || backup.app !== 'CerraVolt' || !backup.collections) throw new Error('formato');
+        todo = await missingFromBackup(backup);
+      }catch(err){ console.error(err); say('Ese archivo no es un respaldo válido de CerraVolt.'); return; }
+      if(!todo.length){ say('No falta nada: todo lo del respaldo ya está en tu cuenta.'); return; }
+      var count = {};
+      todo.forEach(function(x){ count[x.col] = (count[x.col]||0) + 1; });
+      var names = { services:'citas', clients:'clientes', technicians:'técnicos', purchases:'compras', advances:'adelantos', techPayments:'pagos a técnicos', quotes:'cotizaciones', glassTypes:'tipos de vidrio', conditions:'condiciones', settings:'ajustes', meta:'contadores y configuración', trash:'elementos de la papelera' };
+      say('Se va a recuperar:\n' + Object.keys(count).map(function(k){ return '• ' + names[k] + ': ' + count[k]; }).join('\n'));
+      slot.innerHTML = '<div class="confirm-box"><span>¿Recuperar estos registros? Si borraste alguno a propósito, también volverá.</span><button type="button" class="btn btn-primary btn-sm" id="bk-run">Recuperar</button></div>';
+      document.getElementById('bk-run').onclick = async function(){
+        slot.innerHTML = '';
+        say('Recuperando…');
+        try{
+          // de a uno: las cotizaciones con imágenes son pesadas para escribirlas en bloque
+          for(var i = 0; i < todo.length; i++) await state.db.collection(todo[i].col).doc(todo[i].id).set(todo[i].data);
+          if(window.CVApp && window.CVApp.reloadSaved) window.CVApp.reloadSaved();
+          say('Listo ✓ Recuperado: ' + todo.length + (todo.length === 1 ? ' registro.' : ' registros.'));
+        }catch(err){ console.error(err); say('No se terminó de recuperar. Vuelve a elegir el archivo para continuar.'); }
+      };
+    };
+  }
+  document.getElementById('btn-backup').onclick = openBackupModal;
 
   /* ---------------- abonos ---------------- */
   var PAY_METHODS = { transferencia:'Transferencia', efectivo:'Efectivo', debito:'Débito', credito:'Crédito', otro:'Otro' };
@@ -3765,8 +4255,11 @@ cerravolt@gmail.com`;
   }
   // Total que debe pagar el cliente (con IVA cuando la factura es por monto neto)
   function totalDue(v){ var iv = ivaOf(v); return iv ? iv.total : (Number(v.amount)||0); }
-  // Lo ya cobrado: todo si está marcado como pagado; si no, lo abonado (sin pasar del total)
-  function collectedOf(v, total){ return v.paymentStatus === 'pagado' ? total : Math.min(total, depositsTotal(v)); }
+  // Todo lo que el cliente ya entregó: abonos + efectivo que recibió el técnico
+  function receivedTotal(v){ return depositsTotal(v) + Math.max(0, Number(v.cashAmount)||0); }
+  // Lo ya cobrado: todo si está marcado como pagado; si no, lo recibido (sin pasar del total)
+  function collectedOf(v, total){ return v.paymentStatus === 'pagado' ? total : Math.min(total, receivedTotal(v)); }
+  function balanceOf(v){ return v.paymentStatus === 'pagado' ? 0 : Math.max(0, totalDue(v) - receivedTotal(v)); }
   function payPillHtml(v){
     if(v.ghost) return '<span class="status-pill indefinido">👻 Indefinido</span>';
     return '<span class="status-pill '+(v.paymentStatus==='pagado'?'pagado':'pendiente')+'">'+(v.paymentStatus==='pagado'?'Pagado':'Pendiente')+'</span>';
@@ -4199,7 +4692,7 @@ cerravolt@gmail.com`;
     );
     if(s.quoteNumber) lines.push('• *Cotización:* ' + s.quoteNumber);
     lines.push('• *Monto:* ' + formatCLP(s.amount));
-    if(depositsTotal(s) > 0 && s.paymentStatus !== 'pagado') lines.push('• *Abonado:* ' + formatCLP(depositsTotal(s)) + ' · *Saldo por cobrar:* ' + formatCLP(Math.max(0, totalDue(s) - depositsTotal(s))));
+    if(receivedTotal(s) > 0 && s.paymentStatus !== 'pagado') lines.push('• *Abonado:* ' + formatCLP(receivedTotal(s)) + ' · *Saldo por cobrar:* ' + formatCLP(balanceOf(s)));
     if(s.notes) lines.push('• *Notas:* ' + s.notes);
     return lines.join('\n');
   }
@@ -4372,7 +4865,8 @@ cerravolt@gmail.com`;
         (expensesTotal(s)>0 ? '<span class="card-exp">Gastos '+formatCLP(expensesTotal(s))+'</span>' : '') +
         (s.invoiced ? '<span class="card-exp">🧾 Factura '+escapeHtml(s.invoiceNumber||'emitida')+'</span>' : '') +
         (Number(s.cashAmount)>0 ? '<span class="card-exp">💵 Efectivo '+formatCLP(s.cashAmount)+'</span>' : '') +
-        (dep>0 ? '<span class="card-exp">💳 Abono '+formatCLP(dep)+(!ghost && s.paymentStatus!=='pagado' ? ' · Saldo '+formatCLP(Math.max(0, totalDue(s)-dep)) : '')+'</span>' : '') +
+        (dep>0 ? '<span class="card-exp">💳 Abono '+formatCLP(dep)+'</span>' : '') +
+        (!ghost && s.paymentStatus!=='pagado' && receivedTotal(s)>0 ? '<span class="card-exp">Saldo '+formatCLP(balanceOf(s))+'</span>' : '') +
         payPillHtml(s) +
         (s.assignedTo ? '<span class="status-pill asignado">🔒 Asignado a '+escapeHtml(s.assignedTo)+'</span>' : '') +
         '<div class="wa-row">'+(ghost ? '' : waTechButton(s,'wa-btn'))+waClientButton(s,'wa-btn')+'</div>' +
@@ -4689,7 +5183,7 @@ cerravolt@gmail.com`;
         '<span style="display:flex; gap:8px;"><button class="btn btn-ghost btn-sm" id="tech-cancel-del">Cancelar</button><button class="btn btn-danger btn-sm" id="tech-confirm-del">Eliminar</button></span></div>';
       document.getElementById('tech-cancel-del').onclick = function(){ document.getElementById('tech-del-slot').innerHTML=''; };
       document.getElementById('tech-confirm-del').onclick = async function(){
-        await state.db.collection('technicians').doc(state.activeTechId).delete();
+        await trashDoc('technicians', state.activeTechId);
         state.activeTechId = null;
       };
     };
@@ -5030,11 +5524,11 @@ cerravolt@gmail.com`;
     if(isEdit){
       document.getElementById('m-delete').onclick = function(){
         document.getElementById('m-confirm-slot').innerHTML =
-          '<div class="confirm-box"><span>¿Eliminar esta compra? No se puede deshacer.</span>' +
+          '<div class="confirm-box"><span>¿Eliminar esta compra? Irá a la papelera y la puedes recuperar.</span>' +
           '<span style="display:flex; gap:8px;"><button class="btn btn-ghost btn-sm" id="m-cancel-del">Cancelar</button><button class="btn btn-danger btn-sm" id="m-confirm-del">Eliminar</button></span></div>';
         document.getElementById('m-cancel-del').onclick = function(){ document.getElementById('m-confirm-slot').innerHTML = ''; };
         document.getElementById('m-confirm-del').onclick = async function(){
-          try{ await state.db.collection('purchases').doc(existing.id).delete(); closeModal(); }
+          try{ await trashDoc('purchases', existing.id); closeModal(); }
           catch(err){ console.error(err); alert('No se pudo eliminar la compra. Intenta de nuevo.'); }
         };
       };
@@ -5202,11 +5696,11 @@ cerravolt@gmail.com`;
     if(isEdit){
       document.getElementById('m-delete').onclick = function(){
         document.getElementById('m-confirm-slot').innerHTML =
-          '<div class="confirm-box"><span>¿Eliminar este adelanto? No se puede deshacer.</span>' +
+          '<div class="confirm-box"><span>¿Eliminar este adelanto? Irá a la papelera y lo puedes recuperar.</span>' +
           '<span style="display:flex; gap:8px;"><button class="btn btn-ghost btn-sm" id="m-cancel-del">Cancelar</button><button class="btn btn-danger btn-sm" id="m-confirm-del">Eliminar</button></span></div>';
         document.getElementById('m-cancel-del').onclick = function(){ document.getElementById('m-confirm-slot').innerHTML = ''; };
         document.getElementById('m-confirm-del').onclick = async function(){
-          try{ await state.db.collection('advances').doc(existing.id).delete(); closeModal(); }
+          try{ await trashDoc('advances', existing.id); closeModal(); }
           catch(err){ console.error(err); alert('No se pudo eliminar el adelanto. Intenta de nuevo.'); }
         };
       };
@@ -5574,7 +6068,7 @@ cerravolt@gmail.com`;
         '<td>' + escapeHtml(v.technician || '—') + '</td>' +
         '<td class="n">' + formatCLP(amount) + '</td><td class="n">' + formatCLP(spent) + '</td><td class="n">' + formatCLP(comm) + '</td>' +
         '<td class="n"><b>' + formatNet(left) + '</b></td>' +
-        '<td>' + (v.paymentStatus === 'pagado' ? 'Cobrado' : 'Por cobrar' + (depositsTotal(v) > 0 ? '<div class="rep-sub">abonó ' + formatCLP(depositsTotal(v)) + '</div>' : '')) + (v.completed ? '' : '<div class="rep-sub">no realizado</div>') + '</td></tr>';
+        '<td>' + (v.paymentStatus === 'pagado' ? 'Cobrado' : 'Por cobrar' + (receivedTotal(v) > 0 ? '<div class="rep-sub">abonó ' + formatCLP(receivedTotal(v)) + '</div>' : '')) + (v.completed ? '' : '<div class="rep-sub">no realizado</div>') + '</td></tr>';
     }).join('');
 
     /* --- compras y gastos generales --- */
@@ -5772,6 +6266,10 @@ cerravolt@gmail.com`;
     document.getElementById('tab-compras').classList.toggle('active', tab==='compras');
     document.getElementById('tab-comparar').classList.toggle('active', tab==='comparar');
     document.getElementById('tab-informe').classList.toggle('active', tab==='informe');
+    document.getElementById('tab-pendientes').classList.toggle('active', tab==='pendientes');
+    document.getElementById('tab-cobranza').classList.toggle('active', tab==='cobranza');
+    document.getElementById('view-pendientes').hidden = tab!=='pendientes';
+    document.getElementById('view-cobranza').hidden = tab!=='cobranza';
     document.getElementById('view-agenda').hidden = tab!=='agenda';
     document.getElementById('view-clientes').hidden = tab!=='clientes';
     document.getElementById('view-tecnicos').hidden = tab!=='tecnicos';
@@ -5789,6 +6287,8 @@ cerravolt@gmail.com`;
   document.getElementById('tab-compras').onclick = function(){ switchTab('compras'); renderComprasTab(); };
   document.getElementById('tab-comparar').onclick = function(){ switchTab('comparar'); renderCompararTab(); };
   document.getElementById('tab-informe').onclick = function(){ switchTab('informe'); renderInformeTab(); };
+  document.getElementById('tab-pendientes').onclick = function(){ switchTab('pendientes'); renderPendientesTab(); };
+  document.getElementById('tab-cobranza').onclick = function(){ switchTab('cobranza'); renderCobranzaTab(); };
   document.getElementById('client-search').oninput = function(){ renderClientsTab(); };
 
   /* ---------------- CSV helpers (shared) ---------------- */
@@ -6349,17 +6849,18 @@ cerravolt@gmail.com`;
     function refreshTotals(){
       var cur = state.services.get(id) || s;
       var due = totalDue(cur), t = total(), paid = cur.paymentStatus === 'pagado';
+      var cash = box.cashNow != null ? box.cashNow : Math.max(0, Number(cur.cashAmount)||0), got = t + cash;
       document.getElementById('dep-total').textContent = formatCLP(t);
       var cashBox = document.getElementById('m-payment');
       if(cashBox && cashBox.onDepositsChange) cashBox.onDepositsChange(t);
       var r = document.getElementById('dep-rest');
       if(r){
-        var rest = paid ? 0 : due - t;
+        var rest = paid ? 0 : due - got;
         r.textContent = formatNet(rest);
         r.className = 'mono ' + (rest < 0 ? 'neg' : 'pos');
       }
       var warn = document.getElementById('dep-warn');
-      var msg = cur.ghost ? '' : (t > due ? 'Los abonos superan el total del trabajo.' : (!paid && due > 0 && t === due ? 'Los abonos cubren el total: márcalo como pagado.' : ''));
+      var msg = cur.ghost ? '' : (got > due ? 'Lo recibido (abonos y efectivo) supera el total del trabajo.' : (!paid && due > 0 && got === due ? 'Lo recibido cubre el total: márcalo como pagado.' : ''));
       warn.textContent = msg;
       warn.hidden = !msg;
     }
@@ -6373,6 +6874,10 @@ cerravolt@gmail.com`;
           '<label>Nota (opcional)<input type="text" class="d-note" placeholder="Ej: reserva de materiales" value="'+escapeHtml(c.note)+'"></label>' +
         '</div>' +
         '<label class="inv-check d-tech-row"'+(c.method==='efectivo'?'':' hidden')+'><input type="checkbox" class="d-tech"'+(c.byTech?' checked':'')+'> Lo recibió el técnico (se descuenta de su comisión)</label>' +
+        '<div class="button-row">' +
+          '<button type="button" class="btn btn-wsp btn-sm d-wa">📲 Enviar comprobante</button>' +
+          '<button type="button" class="btn btn-ghost btn-sm d-pdf">📄 PDF</button>' +
+        '</div>' +
       '</div>';
     }
     function paint(focusLast){
@@ -6408,6 +6913,26 @@ cerravolt@gmail.com`;
           paint();
           save();
         };
+        // Datos del comprobante con lo que se ve en pantalla (aunque aún no termine de guardarse)
+        function receipt(){
+          if(!(rows[i].amount > 0)){ alert('Primero escribe el monto del abono.'); return null; }
+          var cur = Object.assign({}, state.services.get(id) || s, { deposits: rows.slice() });
+          var cashBox = document.getElementById('m-deposits');
+          if(cashBox && cashBox.cashNow != null) cur.cashAmount = cashBox.cashNow;
+          return { s: cur, d: rows[i], number: (cur.trackingCode || 'S/N') + '-A' + (i+1) };
+        }
+        row.querySelector('.d-wa').onclick = function(){
+          var r = receipt(); if(!r) return;
+          save();
+          var link = waLink(r.s.phone, receiptMessage(r));
+          if(!link){ alert('Este cliente no tiene teléfono registrado.'); return; }
+          window.open(link, '_blank', 'noopener');
+        };
+        row.querySelector('.d-pdf').onclick = function(){
+          var r = receipt(); if(!r) return;
+          save();
+          if(window.CVPdf) window.CVPdf.run(function(){ return receiptPdfOptions(r); });
+        };
       });
       document.getElementById('dep-add').onclick = function(){
         rows.push({ id: newExpId(), amount: 0, method: 'transferencia', date: isoFromDate(new Date()), byTech: false, note: '' });
@@ -6419,6 +6944,8 @@ cerravolt@gmail.com`;
         if(inputs.length) inputs[inputs.length-1].focus();
       }
     }
+    box.onCashChange = function(cash){ box.cashNow = cash; refreshTotals(); };
+    box.cashNow = null;
     paint();
   }
 
@@ -6459,6 +6986,8 @@ cerravolt@gmail.com`;
     function refreshTotals(){
       if(!document.getElementById('cash-total')) return;
       var t = total(), rest = amount - depSum - t;
+      var depBox = document.getElementById('m-deposits');
+      if(depBox && depBox.onCashChange && depBox.cashNow !== t) depBox.onCashChange(t);
       document.getElementById('cash-rest-label').textContent = depSum > 0 ? 'Resto del trabajo (total − abonos ' + formatCLP(depSum) + ' − efectivo)' : 'Resto del trabajo (total − efectivo)';
       document.getElementById('cash-total').textContent = formatCLP(t);
       var r = document.getElementById('cash-rest');
@@ -6846,7 +7375,7 @@ cerravolt@gmail.com`;
     };
     document.getElementById('m-delete').onclick = function(){
       document.getElementById('m-confirm-slot').innerHTML =
-        '<div class="confirm-box"><span>¿Eliminar esta cita? No se puede deshacer.</span>' +
+        '<div class="confirm-box"><span>¿Eliminar esta cita? Irá a la papelera y la puedes recuperar.</span>' +
         '<span style="display:flex; gap:8px;"><button class="btn btn-ghost btn-sm" id="m-cancel-del">Cancelar</button><button class="btn btn-danger btn-sm" id="m-confirm-del">Eliminar</button></span></div>';
       document.getElementById('m-cancel-del').onclick = function(){ document.getElementById('m-confirm-slot').innerHTML=''; };
       document.getElementById('m-confirm-del').onclick = async function(){
@@ -6869,6 +7398,9 @@ cerravolt@gmail.com`;
     if(state.activeTab==='compras') renderComprasTab();
     if(state.activeTab==='comparar') renderCompararTab();
     if(state.activeTab==='informe') renderInformeTab();
+    if(state.activeTab==='pendientes') renderPendientesTab();
+    if(state.activeTab==='cobranza') renderCobranzaTab();
+    renderTodoBadges();
   }
 
   /* ---------------- one-time import from the old standalone agenda ---------------- */
@@ -6977,6 +7509,7 @@ cerravolt@gmail.com`;
   function resetState(){
     state.services = new Map(); state.clients = new Map(); state.technicians = new Map(); state.purchases = new Map(); state.advances = new Map(); state.blocks = new Map(); state.techPayments = new Map();
     state.activeClientId = null; state.activeTechId = null;
+    state.settings = {};
   }
   /* ---------------- servicios asignados a un socio (AbreYa) ---------------- */
   // El socio se trata como un técnico: aparece en Pagos con su porcentaje de ganancia.
@@ -7024,6 +7557,7 @@ cerravolt@gmail.com`;
   }
 
   window.CVAgenda = {
+    trashDoc: trashDoc,
     upsertPartnerService: upsertPartnerService,
     unassignPartnerService: unassignPartnerService,
     getTechPct: getTechPct,
